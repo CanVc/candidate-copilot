@@ -355,7 +355,7 @@ describe('answer-generation pass-2 boundary regressions', () => {
 
 describe('answer-generation re-derived integration contracts', () => {
   it.each([1, 2])('selects %s whole ranked sources from a larger safe candidate pool', async (cap) => {
-    const chunks = [chunk, { ...chunk, chunkId: 'second', documentId: 'uncited', text: 'Deuxième exemple fictif.' }, { ...chunk, chunkId: 'third' }];
+    const chunks = [chunk, { ...chunk, chunkId: 'second', documentId: 'uncited', sourcePath: 'content/public/uncited.md' as const, contentHash: 'c'.repeat(64), text: 'Deuxième exemple fictif.' }, { ...chunk, chunkId: 'third' }];
     const calls: GenerateAnswerRequest[] = [];
     const generator = new ScriptedAnswerGenerator((prompt) => {
       const data: GenerateAnswerRequest = JSON.parse(prompt.data); calls.push(data);
