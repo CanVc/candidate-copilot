@@ -16,6 +16,7 @@ export async function submitConversationQuestion(
   store: ConversationStore, catalog: ResourceCatalog, clock: Clock, processor: ConversationProcessor | undefined,
   conversationId: string, authorization: string | undefined, body: unknown, limits: Partial<AdmissionLimits> = {},
   availability?: ProcessingAvailability, timingOverrides: Partial<AttemptTiming> = {}, timer: AttemptTimer = startAttemptTimer,
+  action: 'submit' | 'recover' | 'conditionalSubmit' = 'submit',
 ): Promise<ConversationResult> {
   const tokenHash = await authenticateConversation(store, clock, conversationId, authorization);
   try {
@@ -27,19 +28,25 @@ export async function submitConversationQuestion(
     if (saved && !sameIdentity(saved.submissionIdentity, identity)) throw new AdmissionRejected('request_conflict');
     if (saved?.result) return saved.result;
     if (state.lease && state.lease.until > clock.now().getTime()) throw new AdmissionRejected(state.lease.requestId === requestId ? 'request_in_progress' : 'conversation_busy');
-    if (!processor) throw new AdmissionRejected('result_unavailable');
+    // A known denial of this conditional execution says nothing about whether
+    // the original was admitted. Saved replay, identity and live owners win.
+    if (!processor) {
+      const conditional = action === 'conditionalSubmit' || (action === 'recover' && saved);
+      throw new AdmissionRejected(conditional ? 'provider_unavailable' : 'result_unavailable');
+    }
     const timing = attemptTiming(timingOverrides);
     const configuredLimits = admissionLimits(limits);
     const duration = Math.min(configuredLimits.leaseMilliseconds, timing.attemptMs);
     if (duration <= timing.finalizeReserveMs) throw new AdmissionRejected('result_unavailable');
     let localEnd = 0;
-    const admission = await admitConversationQuestion(store, catalog, clock, conversationId, authorization, body, 'submit', configuredLimits, availability,
+    const admission = await admitConversationQuestion(store, catalog, clock, conversationId, authorization, body,
+      action === 'recover' ? 'recover' : 'submit', configuredLimits, availability,
       admit => {
         localEnd = clock.now().getTime() + duration;
         return beforeCutoff(clock, timer, localEnd, ({ check }) => admit(check));
       });
     if (admission.status === 'completed' && admission.message.result) return admission.message.result;
-    // Recovery execution is explicit and belongs to a later story. Never turn a
+    // Only an explicit recovery action may acquire an existing row. Never turn a
     // repeated interrupted POST into an automatic processing restart.
     if (!('lease' in admission)) throw new AdmissionRejected('result_unavailable');
     const { message, lease } = admission;

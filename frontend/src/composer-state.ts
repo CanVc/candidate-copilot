@@ -1,6 +1,6 @@
-import { countQuestionCharacters, DEFAULT_ADMISSION_LIMITS, type AdmittedMessage, type CatalogIdentity } from '../../src/shared/conversation-admission';
+import { countQuestionCharacters, DEFAULT_ADMISSION_LIMITS, type AdmittedMessage, type CatalogIdentity, type SubmittedScope } from '../../src/shared/conversation-admission';
 import { excerptContentCheck, parseLineLocation, type ConversationResult, type SourceExcerpt } from '../../src/shared/conversation-result';
-import { validUnicode } from '../../src/shared/public-catalog';
+import { jcs, validUnicode } from '../../src/shared/public-catalog';
 
 export type Block = { kind: 'unverified' | 'access' | 'scope' | 'stale' | 'busy' | 'limit' } | { kind: 'processor'; resumeAt?: string };
 export type Authority = Block | { kind: 'ready' | 'checking' | 'identityUnavailable' };
@@ -10,12 +10,21 @@ export type Attempt = Readonly<{
   body: Readonly<{ requestId: string; question: string; selection: Readonly<CatalogIdentity & { resourceIds: readonly [] }> }>;
 }>;
 export type ReceivedTurn = { question: string; result: ConversationResult; readonly createdAt?: string };
-export type Submission = { kind: 'saved'; turn: ReceivedTurn } | { kind: 'unknown'; accessLost?: true } | { kind: 'rejected'; reason: Rejection };
+export type TranscriptRow = { requestId: string; messageId: string; question: string; createdAt: string; submittedScope: SubmittedScope } & (
+  { status: 'completed'; result: ConversationResult } | { status: 'interrupted' | 'in_progress'; result?: never });
+export type Recovery = { kind: 'verifying' | 'unavailable' | 'active' | 'trackingEnded' | 'blocked' | 'interrupted' | 'interruptedResumable' | 'absent' | 'posting' } |
+  { kind: 'denied'; reason: Rejection | { kind: 'conflict' | 'inProgress' } } | { kind: 'stale'; catalog: CatalogIdentity } |
+  { kind: 'confirming'; receipt: ReceivedTurn } | { kind: 'postUnconfirmed'; receipt?: ReceivedTurn; direct?: true };
+export type Submission = { kind: 'saved'; turn: ReceivedTurn } | { kind: 'unknown'; accessLost?: true } | { kind: 'rejected'; reason: Rejection } | { kind: 'conditionalDenial'; reason: { kind: 'conflict' | 'inProgress' } };
 export interface ComposerState {
   authority: Authority;
   text: string;
   revision: number;
   turns: ReceivedTurn[];
+  observed?: TranscriptRow[];
+  comparisonRows?: TranscriptRow[];
+  recovery?: Recovery;
+  notice?: { kind: 'recorded'; requestId: string } | { kind: 'abandoned' };
   pending: Attempt | null;
   unknown: boolean;
   rejected: { attempt: Attempt; reason: Rejection } | null;
@@ -40,7 +49,8 @@ export function claim(state: ComposerState, conversationId: string, scope: Catal
   catch { return { ...state, authority: { kind: 'identityUnavailable' }, lastRejection: null }; }
   const selection = Object.freeze({ ...scope, resourceIds: Object.freeze([] as const) });
   const body = Object.freeze({ requestId, question: state.text, selection });
-  return { ...state, text: '', rejected: null, lastRejection: null, pending: Object.freeze({ conversationId, revision: state.revision, body }) };
+  const { recovery: _, notice: _notice, ...live } = state;
+  return { ...live, text: '', rejected: null, lastRejection: null, pending: Object.freeze({ conversationId, revision: state.revision, body }) };
 }
 type HistoryRow = Pick<AdmittedMessage, 'requestId' | 'messageId' | 'submittedScope' | 'result'>;
 // Stronger than historical decoding: only a producer-consistent copy can settle
@@ -132,18 +142,43 @@ export function coherentHistory(turns: readonly ReceivedTurn[], appended: readon
 }
 export function settle(state: ComposerState, attempt: Attempt, outcome: Submission): ComposerState {
   if (state.pending !== attempt || state.unknown) return state;
+  if (outcome.kind === 'conditionalDenial') return { ...state, unknown: true };
   if (outcome.kind === 'unknown') return { ...state, unknown: true, authority: outcome.accessLost ? { kind: 'access' } : state.authority };
   if (outcome.kind === 'saved') {
     if (outcome.turn.result.requestId !== attempt.body.requestId || outcome.turn.question !== attempt.body.question) return state;
+    // Once manual reconciliation has installed canonical history (even empty),
+    // the next direct result needs placement: other admissions may precede it.
+    if (state.observed !== undefined) return holdReceipt(state, attempt, outcome.turn, { kind: 'postUnconfirmed', direct: true });
     const result = outcome.turn.result;
     if (!coherentHistory(state.turns, [{ ...result, result }])) return { ...state, unknown: true };
     const turns = [...state.turns, outcome.turn];
-    return { ...state, pending: null, turns, authority: { kind: 'checking' } };
+    return { ...state, pending: null, turns, authority: { kind: 'checking' }, notice: { kind: 'recorded', requestId: result.requestId } };
   }
   const unchanged = state.revision === attempt.revision;
   return { ...state, pending: null, authority: outcome.reason.kind === 'invalid' ? { kind: 'checking' } : outcome.reason,
     refusedLength: outcome.reason.kind === 'invalid' ? countQuestionCharacters(attempt.body.question) : state.refusedLength,
     lastRejection: { restoredAtRevision: unchanged ? state.revision : null }, ...(unchanged ? { text: attempt.body.question } : { rejected: { attempt, reason: outcome.reason } }) };
+}
+export const completedTurns = (rows: readonly TranscriptRow[]): ReceivedTurn[] => rows.flatMap(row => row.result ? [{ question: row.question, createdAt: row.createdAt, result: row.result }] : []);
+
+export function settleRecovery(state: ComposerState, attempt: Attempt, outcome: Submission): ComposerState {
+  if (state.pending !== attempt || !state.unknown || state.recovery?.kind !== 'posting') return state;
+  const { recovery: _, ...live } = state;
+  const uncertain = { kind: 'postUnconfirmed' } as const;
+  // Refusal of this execution cannot establish that the original was never admitted.
+  if (outcome.kind === 'rejected' || outcome.kind === 'conditionalDenial') return { ...live, recovery: { kind: 'denied', reason: outcome.reason } };
+  if (outcome.kind === 'unknown') return outcome.accessLost ? { ...live, authority: { kind: 'access' } } : { ...live, recovery: uncertain };
+  return holdReceipt(live, attempt, outcome.turn, uncertain);
+}
+function holdReceipt(state: ComposerState, attempt: Attempt, receipt: ReceivedTurn, uncertain: Extract<Recovery, { kind: 'postUnconfirmed' }>): ComposerState {
+  const { question, result } = receipt, rows = state.observed ?? [], prior = rows.find(r => r.requestId === attempt.body.requestId);
+  const local = state.turns.filter(turn => !rows.some(row => row.requestId === turn.result.requestId));
+  if (result.requestId !== attempt.body.requestId || question !== attempt.body.question ||
+      result.submittedScope.catalogHash !== attempt.body.selection.catalogHash || result.submittedScope.catalogRevision !== attempt.body.selection.catalogRevision ||
+      (prior && (prior.messageId !== result.messageId || jcs(prior.submittedScope) !== jcs(result.submittedScope))) ||
+      !coherentHistory(local, [...rows.filter(row => row !== prior), { ...result, result }])) return { ...state, unknown: true, recovery: uncertain };
+  // The POST result has no ordinal. Keep it as evidence, not a displayed turn.
+  return { ...state, unknown: true, recovery: { kind: 'confirming', receipt } };
 }
 export function resolveRejected(state: ComposerState, attempt: Attempt, action: 'restore' | 'discard'): ComposerState {
   if (state.rejected?.attempt !== attempt || (action === 'restore' && state.text !== '')) return state;

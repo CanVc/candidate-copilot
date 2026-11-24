@@ -19,7 +19,7 @@ Vous pouvez préparer la question suivante et modifier votre sélection. Ces cha
 
 ## Vérifier ou réessayer ?
 
-**Résultat inconnu après une interruption :** utilisez « Vérifier à nouveau » lorsque proposé. Cette vérification retrouve l’état de l’envoi original ; elle n’envoie pas une nouvelle question et ne consomme pas de tour supplémentaire.
+**Résultat inconnu après la perte de la confirmation d’envoi :** utilisez le seul bouton ↻ « Obtenir la réponse », sous la question dans le chat. Il n’apparaît pas pendant l’attente normale. Ce geste vérifie l’état de l’envoi original : la lecture ne compte aucun tour. Si la question est déjà enregistrée et que sa reprise est permise, le même geste peut reprendre son traitement sans tour supplémentaire. Si elle n’a pas encore été enregistrée et que l’envoi est permis, le geste peut transmettre la question originale : seule sa première admission compte, une seule fois. Votre nouveau brouillon n’est pas envoyé et aucune relance n’est programmée.
 
 **Échec technique confirmé :** utilisez l’icône « Réessayer » **sur la question échouée dans le chat**, pas dans la zone de saisie. Elle renvoie le texte et les ressources de cette question, même si votre sélection actuelle a changé. C’est un nouvel envoi : il consomme un tour s’il est accepté et reste soumis aux limites. Votre brouillon et votre sélection actuelle restent intacts. Si une ressource n’est plus disponible, l’application ne doit pas élargir silencieusement la recherche.
 

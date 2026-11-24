@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { claim, editDraft, emptyComposer, resolveRejected, settle, type Attempt, type ComposerState } from '../../frontend/src/composer-state';
+import { claim, editDraft, emptyComposer, resolveRejected, settle, settleRecovery, type Attempt, type ComposerState } from '../../frontend/src/composer-state';
 import { DEFAULT_ADMISSION_LIMITS } from '../../src/shared/conversation-admission';
 import { completeResult, controlledFailure, validateConversationResult } from '../../src/shared/conversation-result';
 const ready = (text: string): ComposerState => ({ ...emptyComposer(text), authority: { kind: 'ready' } });
@@ -179,4 +179,51 @@ it.each(['intact', 'new citation label', 'block', 'excerpt ID', 'text', 'documen
   expect(observed.turns[0]).toEqual(original);
   if (['intact', 'new citation label', 'new revision', 'new chunk', 'different context', 'partial overlap', 'new revision and hash', 'updated in new revision', 'other file same title', 'renamed in new revision', 'after EOF in another document', 'after EOF in another revision'].includes(variant)) expect(observed).toMatchObject({ pending: null, turns: [one.turn, two.turn], text: edited.text, unknown: false });
   else { expect(observed).toEqual({ ...edited, unknown: true }); expect(send(observed)).toBe(observed); }
+});
+
+it('recovery keeps the receipt off the transcript until its ordinal is confirmed, without consuming newer edits', () => {
+  const sent = send(ready('  Ancienne question ?  ')), a = sent.pending!, receipt = saved(a), result = receipt.turn.result;
+  const following = saved(send(ready('Une question ultérieure')).pending!).turn;
+  const row = { messageId: result.messageId, requestId: result.requestId, question: a.body.question, submittedScope: result.submittedScope, createdAt: '2026-11-24T00:00:00.000Z', status: 'interrupted' as const };
+  const later = { ...row, messageId: following.result.messageId, requestId: following.result.requestId, question: following.question, result: following.result, status: 'completed' as const };
+  const state: ComposerState = { ...editDraft(sent, 'Brouillon suivant'), rejected: { attempt: send(ready('Refus distinct')).pending!, reason: { kind: 'invalid' } },
+    observed: [row, later], turns: [following], unknown: true, recovery: { kind: 'posting' } };
+  const done = settleRecovery(state, a, receipt);
+  expect(done.observed).toBe(state.observed); expect(done.turns).toBe(state.turns);
+  expect(done.recovery).toEqual({ kind: 'confirming', receipt: receipt.turn });
+  expect(done.pending).toBe(a); expect(done.text).toBe(state.text); expect(done.revision).toBe(state.revision); expect(done.rejected).toBe(state.rejected);
+  expect(settleRecovery(done, a, rejection)).toBe(done); expect(settleRecovery(state, state.rejected!.attempt, receipt)).toBe(state);
+  for (const bad of [saved(a), rejection, { ...receipt, turn: { ...receipt.turn, result: { ...result, submittedScope: { ...result.submittedScope, eligibleDocumentIds: ['other'] } } } }]) {
+    const blocked = settleRecovery(state, a, bad); expect(blocked.pending).toBe(a); expect(blocked.recovery).toEqual(bad === rejection ? { kind: 'denied', reason: rejection.reason } : { kind: 'postUnconfirmed' }); expect(blocked.observed).toBe(state.observed);
+    expect(blocked.text).toBe(state.text); expect(blocked.rejected).toBe(state.rejected);
+  }
+});
+
+it('distinguishes an installed empty prefix from no prefix when settling a direct receipt', () => {
+  const sent = send(ready('  Nouvelle question  ')), attempt = sent.pending!, receipt = saved(attempt);
+  const edited = editDraft(sent, 'Brouillon distinct');
+  const installed = { ...edited, observed: [] };
+  const confirming = settle(installed, attempt, receipt);
+  expect(confirming).toEqual({ ...installed, unknown: true, recovery: { kind: 'confirming', receipt: receipt.turn } });
+  expect(confirming.pending).toBe(attempt);
+  expect(confirming.observed).toBe(installed.observed);
+  expect(confirming.turns).toBe(installed.turns);
+  expect(send(confirming)).toBe(confirming);
+  expect(edited.observed).toBeUndefined();
+  expect(settle(edited, attempt, receipt)).toEqual({ ...edited, authority: { kind: 'checking' }, pending: null,
+    turns: [receipt.turn], notice: { kind: 'recorded', requestId: attempt.body.requestId } });
+});
+
+it('keeps the next direct receipt off reconciled history without releasing its capture or replacing edits', () => {
+  const previous = saved(send(ready('Question réconciliée')).pending!).turn;
+  const row = { requestId: previous.result.requestId, messageId: previous.result.messageId, question: previous.question,
+    submittedScope: previous.result.submittedScope, result: previous.result, status: 'completed' as const, createdAt: '2026-11-24T00:00:00.000Z' };
+  const sent = send({ ...ready('  Nouvelle question  '), turns: [previous], observed: [row] }), a = sent.pending!;
+  const edited = editDraft(sent, 'Brouillon distinct'), receipt = saved(a);
+  const confirming = settle(edited, a, receipt);
+  expect(confirming).toEqual({ ...edited, unknown: true, recovery: { kind: 'confirming', receipt: receipt.turn } });
+  expect(confirming.pending).toBe(a); expect(confirming.turns).toBe(sent.turns); expect(confirming.observed).toBe(sent.observed);
+  expect(send(confirming)).toBe(confirming); expect(settle(confirming, a, receipt)).toBe(confirming);
+  const refused = settle(edited, a, rejection);
+  expect(refused).toMatchObject({ pending: null, text: edited.text, rejected: { attempt: a, reason: rejection.reason }, observed: [row] });
 });

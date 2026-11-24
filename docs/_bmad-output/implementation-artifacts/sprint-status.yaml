@@ -133,7 +133,7 @@
 # - Tracking closure only: no new tests run. Prior verification limits and deferred risks still stand.
 # - This acceptance does not cover later stories, provider activation, billing or launch.
 generated: 10-19-2026 21:56
-last_updated: 11-23-2026 17:25
+last_updated: 11-24-2026 06:03
 project: candidate-copilot
 project_key: NOKEY
 tracking_system: file-system
@@ -186,7 +186,8 @@ development_status:
   2-16-read-answers-and-inspect-passage-local-source-excerpts: in-progress
   # Local technical review complete with notes; BC acceptance and publication remain open.
   2-17-compose-the-next-question-without-altering-the-sent-one: review
-  2-18-verify-unknown-outcomes-and-recover-the-original-submission: backlog
+  # Local technical closure by BC decision after 12 review rounds; BC acceptance and publication remain open.
+  2-18-verify-unknown-outcomes-and-recover-the-original-submission: review
   2-19-retry-a-recorded-technical-failure-in-its-original-context: backlog
   2-20-preserve-same-tab-continuity-without-cross-visit-identity: backlog
   2-21-restore-reading-state-and-observe-reloaded-work-without-resu: backlog

@@ -120,7 +120,9 @@ export function createWorker(clockOverride?: Clock, addressAdapter = trustedCrea
       const catalog = new D1ResourceCatalog(context.env?.DB);
       const processor: ConversationProcessor | undefined = compose && { process: (message, processingContext) =>
         compose(catalog, new D1Retriever(context.env.DB)).process(message, processingContext) };
-      return context.json(await submitConversationQuestion(store, catalog, clock, processor, id, authorization, body, limits, options.availability, timing, options.timer), 200);
+      const action = context.req.header('X-Submission-Action');
+      return context.json(await submitConversationQuestion(store, catalog, clock, processor, id, authorization, body, limits, options.availability, timing, options.timer,
+        action === 'recover' ? 'recover' : action === 'submit' ? 'conditionalSubmit' : 'submit'), 200);
     } catch (error) {
       if (error instanceof ConversationUnavailable) {
         context.header('WWW-Authenticate', 'Bearer');
