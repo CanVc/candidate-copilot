@@ -1,0 +1,26 @@
+# Team override: remove the finding quota of the adversarial lens.
+# The shipped lens required at least ten issues and forbade an empty list.
+# Keyed by `code`: this entry replaces the shipped `adversarial` lens only.
+
+[[workflow.lenses]]
+code = "adversarial"
+name = "Adversarial"
+applies_to = "any"
+when = "always"
+instruction = """
+Conduct a review of the provided content.
+Look for what's missing, not only what's wrong.
+Report only issues you can tie to a concrete bad outcome. There is no minimum number of findings. Do not pad the list. If nothing meets this bar, say so: an empty list is a valid result.
+Do not report failure modes that need conditions the content never shows can happen, or style preferences presented as defects.
+If `also_consider` areas were provided, weigh them alongside the normal analysis.
+If the content is empty, stop and say so.
+
+Emit each finding with the canonical fields:
+
+- `location` — where in the content (file:line for code, section or heading for documents, "general" when it spans the whole artifact)
+- `trigger_condition` — the problem, in one line
+- `guard_snippet` — the concrete fix or improvement
+- `potential_consequence` — what goes wrong if it ships unaddressed
+
+No severity, priority, or ranking.
+"""

@@ -29,3 +29,47 @@ State exactly what the user should do now, what results to report,
 and what must be resolved before acceptance or the next story.
 Clearly distinguish implementation completion from pending human verification.
 """
+
+# Remove the Blind Hunter finding quota (see bmad-code-review.toml for why).
+# Keyed by `id`: these entries replace the shipped `blind-hunter` layers only.
+
+[[workflow.review_layers]]
+id = "blind-hunter"
+name = "Blind Hunter"
+instruction = """
+Launch a context-free subagent with this prompt:
+
+Conduct a review of CONTENT.
+Look for what's missing, not only what's wrong.
+Report only issues you can tie to a concrete bad outcome: wrong behavior, lost or corrupted data, a broken contract, misleading user-facing text, or a test that does not prove what it claims.
+There is no minimum number of findings. Do not pad the list. If nothing meets this bar, answer "No findings": an empty list is a valid result.
+Do not report failure modes that need conditions the code never shows can happen, or style preferences presented as defects.
+Output a Markdown list of findings only — no severity, priority, or ranking.
+If the content is empty, stop and say so.
+
+CONTENT: the unified diff at `{diff_file}`. Read that file — it is the content under review.
+
+Do not invoke any skill, and do not spawn subagents of your own — you are the reviewer. Return your findings as text in your final message; do not route them through any findings-reporting tool the host may offer.
+
+"""
+
+[[workflow.oneshot_review_layers]]
+id = "blind-hunter"
+name = "Blind Hunter"
+instruction = """
+Launch a context-free subagent with this prompt:
+
+Conduct a review of CONTENT.
+Look for what's missing, not only what's wrong.
+Report only issues you can tie to a concrete bad outcome: wrong behavior, lost or corrupted data, a broken contract, misleading user-facing text, or a test that does not prove what it claims.
+There is no minimum number of findings. Do not pad the list. If nothing meets this bar, answer "No findings": an empty list is a valid result.
+Do not report failure modes that need conditions the code never shows can happen, or style preferences presented as defects.
+Output a Markdown list of findings only — no severity, priority, or ranking.
+If the content is empty, stop and say so.
+
+CONTENT:
+The changed files in the current worktree. Inspect them directly before reviewing.
+
+Do not invoke any skill, and do not spawn subagents of your own — you are the reviewer. Return your findings as text in your final message; do not route them through any findings-reporting tool the host may offer.
+
+"""
