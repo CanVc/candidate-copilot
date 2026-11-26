@@ -1,38 +1,68 @@
 import { countQuestionCharacters, DEFAULT_ADMISSION_LIMITS, type AdmittedMessage, type CatalogIdentity, type SubmittedScope } from '../../src/shared/conversation-admission';
-import { excerptContentCheck, parseLineLocation, type ConversationResult, type SourceExcerpt } from '../../src/shared/conversation-result';
+import { excerptContentCheck, isRetryableFailure, parseLineLocation, type ConversationResult, type SourceExcerpt } from '../../src/shared/conversation-result';
 import { jcs, validUnicode } from '../../src/shared/public-catalog';
 
+// The browser's whole conversation state. The server decides the fate of every
+// request; the browser only displays what it was told. At most one request is
+// pending, and only « Obtenir la réponse » can establish an unknown fate.
 export type Block = { kind: 'unverified' | 'access' | 'scope' | 'stale' | 'busy' | 'limit' } | { kind: 'processor'; resumeAt?: string };
 export type Authority = Block | { kind: 'ready' | 'checking' | 'identityUnavailable' };
-export type Rejection = Block | { kind: 'invalid' };
-export type Attempt = Readonly<{
+// Why the service did not admit a request. 'invalidRetry' only describes a retry.
+export type Rejection = Block | { kind: 'invalid' } | { kind: 'invalidRetry' };
+export type DirectAttempt = Readonly<{
   conversationId: string; revision: number;
   body: Readonly<{ requestId: string; question: string; selection: Readonly<CatalogIdentity & { resourceIds: readonly [] }> }>;
 }>;
+export type RetryAttempt = Readonly<{
+  conversationId: string;
+  body: Readonly<{ requestId: string; retryOfRequestId: string }>;
+  question: string;
+  scope: SubmittedScope;
+}>;
+export type Attempt = DirectAttempt | RetryAttempt;
+export const isRetry = (attempt: Attempt): attempt is RetryAttempt => 'question' in attempt;
+export const capturedQuestion = (attempt: Attempt) => isRetry(attempt) ? attempt.question : attempt.body.question;
+export function matchesAttemptResult(attempt: Attempt, result: Pick<ConversationResult, 'requestId' | 'retryOfRequestId' | 'submittedScope'>) {
+  if (result.requestId !== attempt.body.requestId) return false;
+  if (isRetry(attempt)) return result.retryOfRequestId === attempt.body.retryOfRequestId && jcs(result.submittedScope) === jcs(attempt.scope);
+  const { selection } = attempt.body;
+  return result.retryOfRequestId === undefined && result.submittedScope.catalogHash === selection.catalogHash && result.submittedScope.catalogRevision === selection.catalogRevision;
+}
 export type ReceivedTurn = { question: string; result: ConversationResult; readonly createdAt?: string };
-export type TranscriptRow = { requestId: string; messageId: string; question: string; createdAt: string; submittedScope: SubmittedScope } & (
+// A row of the canonical transcript. createdAt is absent only on a POST result
+// whose position no read has confirmed yet.
+export type TranscriptRow = { requestId: string; messageId: string; question: string; createdAt?: string; submittedScope: SubmittedScope; retryOfRequestId?: string } & (
   { status: 'completed'; result: ConversationResult } | { status: 'interrupted' | 'in_progress'; result?: never });
-export type Recovery = { kind: 'verifying' | 'unavailable' | 'active' | 'trackingEnded' | 'blocked' | 'interrupted' | 'interruptedResumable' | 'absent' | 'posting' } |
-  { kind: 'denied'; reason: Rejection | { kind: 'conflict' | 'inProgress' } } | { kind: 'stale'; catalog: CatalogIdentity } |
-  { kind: 'confirming'; receipt: ReceivedTurn } | { kind: 'postUnconfirmed'; receipt?: ReceivedTurn; direct?: true };
-export type Submission = { kind: 'saved'; turn: ReceivedTurn } | { kind: 'unknown'; accessLost?: true } | { kind: 'rejected'; reason: Rejection } | { kind: 'conditionalDenial'; reason: { kind: 'conflict' | 'inProgress' } };
+// What the browser knows about its pending request. sending: its POST is in
+// flight. waiting: the server reported it in progress. unknown: nothing has
+// established its fate; only « Obtenir la réponse » can.
+export type Phase = 'sending' | 'waiting' | 'unknown';
+export type Submission =
+  | { kind: 'saved'; turn: ReceivedTurn }
+  // Never admitted, and the server guarantees it never will be.
+  | { kind: 'rejected'; reason: Rejection }
+  // Admitted earlier; recovering it was refused now.
+  | { kind: 'held'; reason: Rejection }
+  | { kind: 'inProgress' }
+  | { kind: 'unknown'; accessLost?: true };
+export type Notice = { kind: 'recorded'; requestId: string } | { kind: 'refused'; requestId: string; reason: Rejection } | { kind: 'lostUnknown' };
 export interface ComposerState {
   authority: Authority;
   text: string;
   revision: number;
-  turns: ReceivedTurn[];
-  observed?: TranscriptRow[];
-  comparisonRows?: TranscriptRow[];
-  recovery?: Recovery;
-  notice?: { kind: 'recorded'; requestId: string } | { kind: 'abandoned' };
+  rows: TranscriptRow[];
   pending: Attempt | null;
-  unknown: boolean;
-  rejected: { attempt: Attempt; reason: Rejection } | null;
+  phase: Phase;
+  rejected: { attempt: DirectAttempt; reason: Rejection } | null;
   lastRejection: { restoredAtRevision: number | null } | null;
   refusedLength: number | null;
+  notice: Notice | null;
 }
-export const emptyComposer = (text = ''): ComposerState => ({ authority: { kind: 'checking' }, text, revision: 0,
-  turns: [], pending: null, unknown: false, rejected: null, lastRejection: null, refusedLength: null });
+export type View = { rows: TranscriptRow[]; authority: Block | { kind: 'ready' } };
+export type Refused = { attempt: DirectAttempt; previousRefusedLength: number | null };
+
+export const emptyComposer = (text = ''): ComposerState => ({ authority: { kind: 'checking' }, text, revision: 0, rows: [],
+  pending: null, phase: 'sending', rejected: null, lastRejection: null, refusedLength: null, notice: null });
 export const editDraft = (state: ComposerState, text: string): ComposerState => ({ ...state, text, revision: state.revision + 1 });
 export function inputProblem({ text, refusedLength }: Pick<ComposerState, 'text' | 'refusedLength'>, required = true) {
   const length = countQuestionCharacters(text);
@@ -42,17 +72,141 @@ export function inputProblem({ text, refusedLength }: Pick<ComposerState, 'text'
   return required && !text.trim() ? 'Saisissez une question avant l’envoi.' : null;
 }
 export const canSend = (state: ComposerState) => state.authority.kind === 'ready' && !state.pending && !inputProblem(state);
+export const waiting = (state: Pick<ComposerState, 'pending' | 'phase'>) => !!state.pending && state.phase !== 'unknown';
+export const completedTurns = (rows: readonly TranscriptRow[]): ReceivedTurn[] =>
+  rows.flatMap(row => row.result ? [{ question: row.question, ...(row.createdAt !== undefined && { createdAt: row.createdAt }), result: row.result }] : []);
+const matchesRow = (attempt: Attempt, row: TranscriptRow) => row.question === capturedQuestion(attempt) && matchesAttemptResult(attempt, row);
+
+function capture(state: ComposerState, attempt: Attempt): ComposerState {
+  return { ...state, pending: attempt, phase: 'sending', notice: null };
+}
+function newRequestId() {
+  try { return crypto.randomUUID(); } catch { return null; }
+}
 export function claim(state: ComposerState, conversationId: string, scope: CatalogIdentity): ComposerState {
   if (!canSend(state)) return state;
-  let requestId: string;
-  try { requestId = crypto.randomUUID(); }
-  catch { return { ...state, authority: { kind: 'identityUnavailable' }, lastRejection: null }; }
+  const requestId = newRequestId();
+  if (!requestId) return { ...state, authority: { kind: 'identityUnavailable' }, lastRejection: null };
   const selection = Object.freeze({ ...scope, resourceIds: Object.freeze([] as const) });
   const body = Object.freeze({ requestId, question: state.text, selection });
-  const { recovery: _, notice: _notice, ...live } = state;
-  return { ...live, text: '', rejected: null, lastRejection: null, pending: Object.freeze({ conversationId, revision: state.revision, body }) };
+  return { ...capture(state, Object.freeze({ conversationId, revision: state.revision, body })), text: '', rejected: null, lastRejection: null };
 }
-type HistoryRow = Pick<AdmittedMessage, 'requestId' | 'messageId' | 'submittedScope' | 'result'>;
+// Why « Réessayer » cannot be activated now, or null. The server rechecks it on activation.
+export function retryBlock(state: ComposerState, turn: ReceivedTurn): 'pending' | 'invalid' | Authority['kind'] | null {
+  if (state.pending) return 'pending';
+  const { kind } = state.authority;
+  // A stale direct selection does not concern a retry, which reuses the original scope.
+  if (kind !== 'ready' && kind !== 'stale') return kind;
+  return countQuestionCharacters(turn.question) > DEFAULT_ADMISSION_LIMITS.maxQuestionCharacters ? 'invalid' : null;
+}
+export function claimRetry(state: ComposerState, conversationId: string, retryOfRequestId: string): ComposerState {
+  const origin = state.rows.find(row => row.requestId === retryOfRequestId);
+  if (!origin?.result || !isRetryableFailure(origin.result) || retryBlock(state, { question: origin.question, result: origin.result })) return state;
+  const requestId = newRequestId();
+  if (!requestId) return { ...state, authority: { kind: 'identityUnavailable' } };
+  return capture(state, Object.freeze({ conversationId, body: Object.freeze({ requestId, retryOfRequestId }), question: origin.question, scope: origin.result.submittedScope }));
+}
+// « Obtenir la réponse »: the pending request whose fate is unknown, or an
+// interrupted row when nothing is pending. One activation, one POST.
+export function claimRecovery(state: ComposerState, conversationId: string, requestId: string): ComposerState {
+  if (state.authority.kind === 'access') return state;
+  const { pending } = state;
+  if (pending) return pending.body.requestId === requestId && state.phase === 'unknown' ? { ...state, phase: 'sending', notice: null } : state;
+  const row = state.rows.find(r => r.requestId === requestId);
+  return row?.status === 'interrupted' ? capture(state, recordedAttempt(conversationId, row)) : state;
+}
+// The exact recorded envelope of an admitted row. A direct question keeps its
+// text and the catalog it was admitted under; it is never restored into the draft.
+function recordedAttempt(conversationId: string, row: TranscriptRow): Attempt {
+  if (row.retryOfRequestId !== undefined) {
+    return Object.freeze({ conversationId, body: Object.freeze({ requestId: row.requestId, retryOfRequestId: row.retryOfRequestId }), question: row.question, scope: row.submittedScope });
+  }
+  const { catalogRevision, catalogHash } = row.submittedScope;
+  const selection = Object.freeze({ catalogRevision, catalogHash, resourceIds: Object.freeze([] as const) });
+  return Object.freeze({ conversationId, revision: -1, body: Object.freeze({ requestId: row.requestId, question: row.question, selection }) });
+}
+// Only the owner of the POST in flight settles it.
+export function settle(state: ComposerState, attempt: Attempt, outcome: Submission): ComposerState {
+  if (state.pending !== attempt || state.phase !== 'sending') return state;
+  switch (outcome.kind) {
+    case 'unknown': return { ...state, phase: 'unknown', ...(outcome.accessLost && { authority: { kind: 'access' } }) };
+    case 'inProgress': return { ...state, phase: 'waiting' };
+    // Its row is admitted: the next read installs it as interrupted.
+    case 'held': return { ...state, phase: 'unknown', authority: { kind: 'checking' }, notice: { kind: 'refused', requestId: attempt.body.requestId, reason: outcome.reason } };
+    case 'saved': return placeResult(state, attempt, outcome.turn);
+    case 'rejected': return refuse(state, attempt, outcome.reason);
+  }
+}
+function placeResult(state: ComposerState, attempt: Attempt, { question, result }: ReceivedTurn): ComposerState {
+  if (result.requestId !== attempt.body.requestId || question !== capturedQuestion(attempt)) return state; // Not this attempt's receipt.
+  const unknown = { ...state, phase: 'unknown' as const };
+  if (!matchesAttemptResult(attempt, result)) return unknown;
+  const index = state.rows.findIndex(row => row.requestId === result.requestId), prior = state.rows[index];
+  if (prior && (prior.messageId !== result.messageId || prior.status === 'completed')) return unknown;
+  const row: TranscriptRow = { requestId: result.requestId, messageId: result.messageId, question, submittedScope: result.submittedScope,
+    ...(prior?.createdAt !== undefined && { createdAt: prior.createdAt }), ...(result.retryOfRequestId !== undefined && { retryOfRequestId: result.retryOfRequestId }),
+    status: 'completed', result };
+  // An interrupted row keeps its position; a new result goes last, unconfirmed until read.
+  const rows = prior ? state.rows.map((r, i) => i === index ? row : r) : [...state.rows, row];
+  if (!coherentHistory([], rows)) return unknown;
+  return { ...state, rows, pending: null, authority: { kind: 'checking' }, notice: { kind: 'recorded', requestId: result.requestId } };
+}
+function refuse(state: ComposerState, attempt: Attempt, reason: Rejection): ComposerState {
+  if (isRetry(attempt)) {
+    // A retry refusal is reported under its origin. Only a conversation-wide reason gates direct sends.
+    const wide = reason.kind === 'busy' || reason.kind === 'limit' || reason.kind === 'processor';
+    return { ...state, pending: null, authority: wide ? reason : { kind: 'checking' }, notice: { kind: 'refused', requestId: attempt.body.retryOfRequestId, reason } };
+  }
+  if (reason.kind === 'invalidRetry') return { ...state, phase: 'unknown' }; // Cannot describe a direct question.
+  const unchanged = state.revision === attempt.revision;
+  return { ...state, pending: null, authority: reason.kind === 'invalid' ? { kind: 'checking' } : reason,
+    refusedLength: reason.kind === 'invalid' ? countQuestionCharacters(attempt.body.question) : state.refusedLength,
+    lastRejection: { restoredAtRevision: unchanged ? state.revision : null }, ...(unchanged ? { text: attempt.body.question } : { rejected: { attempt, reason } }) };
+}
+const sameRow = (old: TranscriptRow, row: TranscriptRow) => old.requestId === row.requestId && old.messageId === row.messageId &&
+  old.question === row.question && old.retryOfRequestId === row.retryOfRequestId && jcs(old.submittedScope) === jcs(row.submittedScope) &&
+  (old.createdAt === undefined || old.createdAt === row.createdAt) &&
+  (old.status !== 'completed' || (row.status === 'completed' && jcs(row.result) === jcs(old.result)));
+// Every conversation read goes through here. A read must contain every known
+// row unchanged and in order; a completed row never regresses. A row this page
+// never sent is evidence, never local history or permission to send.
+export function mergeRead(state: ComposerState, view: View, refused?: Refused): ComposerState {
+  const unverified: ComposerState = { ...state, authority: { kind: 'unverified' } };
+  const known = state.rows, { rows } = view;
+  if (rows.length < known.length || !known.every((old, i) => sameRow(old, rows[i]!)) || !coherentHistory([], rows)) return unverified;
+  const suffix = rows.slice(known.length);
+  const disputed = refused && suffix.find(row => row.requestId === refused.attempt.body.requestId);
+  if (refused && disputed) {
+    // The read contradicts the refusal: the request's fate is unknown again.
+    if (!matchesRow(refused.attempt, disputed)) return unverified;
+    const text = state.revision === refused.attempt.revision ? '' : state.text;
+    return { ...unverified, text, pending: refused.attempt, phase: 'unknown', rejected: null, lastRejection: null, refusedLength: refused.previousRefusedLength };
+  }
+  if (suffix.some(row => row.requestId !== state.pending?.body.requestId)) {
+    // Confirm only the validated known prefix.
+    return reconcilePending({ ...state, rows: rows.slice(0, known.length), authority: view.authority.kind === 'ready' ? { kind: 'unverified' } : view.authority });
+  }
+  return reconcilePending({ ...state, rows, authority: view.authority });
+}
+function reconcilePending(state: ComposerState): ComposerState {
+  const { pending } = state;
+  const row = pending && state.rows.find(r => r.requestId === pending.body.requestId);
+  if (!pending || !row) return state;
+  if (!matchesRow(pending, row)) return { ...state, authority: { kind: 'unverified' } };
+  if (row.status === 'completed') return { ...state, pending: null, notice: { kind: 'recorded', requestId: row.requestId } };
+  if (state.phase === 'sending') return state; // Its own POST decides.
+  // An interrupted row offers « Obtenir la réponse » itself.
+  return row.status === 'in_progress' ? { ...state, phase: 'waiting' } : { ...state, pending: null };
+}
+// A bounded observation ended without settling the request.
+export const observationEnded = (state: ComposerState): ComposerState => waiting(state) && state.phase === 'waiting' ? { ...state, phase: 'unknown' } : state;
+export const clearAccess = (state: ComposerState): ComposerState =>
+  ({ ...emptyComposer(), authority: { kind: 'access' }, notice: state.pending ? { kind: 'lostUnknown' } : null });
+export function resolveRejected(state: ComposerState, attempt: DirectAttempt, action: 'restore' | 'discard'): ComposerState {
+  if (state.rejected?.attempt !== attempt || (action === 'restore' && state.text !== '')) return state;
+  return { ...(action === 'restore' ? editDraft(state, attempt.body.question) : state), rejected: null };
+}
+type HistoryRow = Pick<AdmittedMessage, 'requestId' | 'messageId' | 'question' | 'submittedScope' | 'result'> & { retryOfRequestId?: string };
 // Stronger than historical decoding: only a producer-consistent copy can settle
 // a direct POST or make an appended GET row evidence against a refusal.
 function receiptLineCheck() {
@@ -110,12 +264,19 @@ export function coherentHistory(turns: readonly ReceivedTurn[], appended: readon
   // A revision pins the source file, but not its citation labels or excerpt row IDs.
   const hashByRevisionChunk = new Map<string, string>(), fileByRevisionDocument = new Map<string, SourceExcerpt>();
   const documentByRevisionPath = new Map<string, string>();
+  const prior = new Map<string, HistoryRow>();
   const catalogs = new Map<string, { revision: string; docs: Set<string> }>();
   function fresh(ids: Set<string>, id: string) {
     if (ids.has(id)) return false;
     ids.add(id); return true;
   }
-  function accept({ requestId, messageId, submittedScope, result }: HistoryRow) {
+  function accept(row: HistoryRow) {
+    const { requestId, messageId, submittedScope, result, retryOfRequestId } = row;
+    if (retryOfRequestId !== undefined) {
+      const origin = prior.get(retryOfRequestId);
+      if (!origin || !isRetryableFailure(origin.result) || origin.question !== row.question || jcs(origin.submittedScope) !== jcs(submittedScope)) return false;
+    }
+    prior.set(requestId, row);
     if (!fresh(requests, requestId) || !fresh(messages, messageId)) return false;
     const { catalogRevision, catalogHash, eligibleDocumentIds } = submittedScope;
     const known = catalogs.get(catalogHash);
@@ -138,49 +299,5 @@ export function coherentHistory(turns: readonly ReceivedTurn[], appended: readon
         return acceptLines(source) && acceptContent(source);
       }));
   }
-  return turns.every(({ result }) => accept({ ...result, result })) && appended.every(accept);
-}
-export function settle(state: ComposerState, attempt: Attempt, outcome: Submission): ComposerState {
-  if (state.pending !== attempt || state.unknown) return state;
-  if (outcome.kind === 'conditionalDenial') return { ...state, unknown: true };
-  if (outcome.kind === 'unknown') return { ...state, unknown: true, authority: outcome.accessLost ? { kind: 'access' } : state.authority };
-  if (outcome.kind === 'saved') {
-    if (outcome.turn.result.requestId !== attempt.body.requestId || outcome.turn.question !== attempt.body.question) return state;
-    // Once manual reconciliation has installed canonical history (even empty),
-    // the next direct result needs placement: other admissions may precede it.
-    if (state.observed !== undefined) return holdReceipt(state, attempt, outcome.turn, { kind: 'postUnconfirmed', direct: true });
-    const result = outcome.turn.result;
-    if (!coherentHistory(state.turns, [{ ...result, result }])) return { ...state, unknown: true };
-    const turns = [...state.turns, outcome.turn];
-    return { ...state, pending: null, turns, authority: { kind: 'checking' }, notice: { kind: 'recorded', requestId: result.requestId } };
-  }
-  const unchanged = state.revision === attempt.revision;
-  return { ...state, pending: null, authority: outcome.reason.kind === 'invalid' ? { kind: 'checking' } : outcome.reason,
-    refusedLength: outcome.reason.kind === 'invalid' ? countQuestionCharacters(attempt.body.question) : state.refusedLength,
-    lastRejection: { restoredAtRevision: unchanged ? state.revision : null }, ...(unchanged ? { text: attempt.body.question } : { rejected: { attempt, reason: outcome.reason } }) };
-}
-export const completedTurns = (rows: readonly TranscriptRow[]): ReceivedTurn[] => rows.flatMap(row => row.result ? [{ question: row.question, createdAt: row.createdAt, result: row.result }] : []);
-
-export function settleRecovery(state: ComposerState, attempt: Attempt, outcome: Submission): ComposerState {
-  if (state.pending !== attempt || !state.unknown || state.recovery?.kind !== 'posting') return state;
-  const { recovery: _, ...live } = state;
-  const uncertain = { kind: 'postUnconfirmed' } as const;
-  // Refusal of this execution cannot establish that the original was never admitted.
-  if (outcome.kind === 'rejected' || outcome.kind === 'conditionalDenial') return { ...live, recovery: { kind: 'denied', reason: outcome.reason } };
-  if (outcome.kind === 'unknown') return outcome.accessLost ? { ...live, authority: { kind: 'access' } } : { ...live, recovery: uncertain };
-  return holdReceipt(live, attempt, outcome.turn, uncertain);
-}
-function holdReceipt(state: ComposerState, attempt: Attempt, receipt: ReceivedTurn, uncertain: Extract<Recovery, { kind: 'postUnconfirmed' }>): ComposerState {
-  const { question, result } = receipt, rows = state.observed ?? [], prior = rows.find(r => r.requestId === attempt.body.requestId);
-  const local = state.turns.filter(turn => !rows.some(row => row.requestId === turn.result.requestId));
-  if (result.requestId !== attempt.body.requestId || question !== attempt.body.question ||
-      result.submittedScope.catalogHash !== attempt.body.selection.catalogHash || result.submittedScope.catalogRevision !== attempt.body.selection.catalogRevision ||
-      (prior && (prior.messageId !== result.messageId || jcs(prior.submittedScope) !== jcs(result.submittedScope))) ||
-      !coherentHistory(local, [...rows.filter(row => row !== prior), { ...result, result }])) return { ...state, unknown: true, recovery: uncertain };
-  // The POST result has no ordinal. Keep it as evidence, not a displayed turn.
-  return { ...state, unknown: true, recovery: { kind: 'confirming', receipt } };
-}
-export function resolveRejected(state: ComposerState, attempt: Attempt, action: 'restore' | 'discard'): ComposerState {
-  if (state.rejected?.attempt !== attempt || (action === 'restore' && state.text !== '')) return state;
-  return { ...(action === 'restore' ? editDraft(state, attempt.body.question) : state), rejected: null };
+  return turns.every(({ question, result }) => accept({ ...result, question, result })) && appended.every(accept);
 }

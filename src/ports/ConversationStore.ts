@@ -1,5 +1,5 @@
 import type { ConversationResult } from '../shared/conversation-result.ts';
-import type { AdmissionLimits, AdmissionOutcome, AdmissionState, SubmissionIdentity } from '../shared/conversation-admission.ts';
+import type { AdmissionLimits, AdmissionOutcome, AdmissionState, ClosingReason, SubmissionIdentity } from '../shared/conversation-admission.ts';
 import type { PublicPublication } from './ResourceCatalog.ts';
 import type { CreationAllowance, CreationWindow } from '../shared/conversation.ts';
 
@@ -14,6 +14,9 @@ export interface ConversationStore {
   readAdmissionState(conversationId: string, sessionTokenHash: string, createdAfter: string, check?: () => void): Promise<AdmissionState | null>;
   finalize(command: AtomicFinalization, check?: () => void): Promise<ConversationResult>;
   admit(command: AtomicAdmission, check?: () => void): Promise<AdmissionOutcome>;
+  // Atomically closes a never-admitted request so it can never be admitted later.
+  // 'present' means the request was admitted first; nothing was closed.
+  close(command: RequestClosure): Promise<{ kind: 'closed'; reason: ClosingReason } | { kind: 'present' }>;
   dailyCreationKey(window: CreationWindow): Promise<string>;
   create(conversation: StoredConversation, allowance: CreationAllowance): Promise<'created' | 'rate_limited'>;
   cleanupCreationLimits(): Promise<void>;
@@ -31,6 +34,16 @@ export interface AtomicAdmission {
   recover: boolean;
   limits: AdmissionLimits;
   publication: PublicPublication;
+  // Authenticated lineage from the service read, not a client-supplied snapshot.
+  // For fresh retry only; the mutation must recheck and copy the persisted origin.
+  retryOriginMessageId?: string;
+}
+
+export interface RequestClosure {
+  conversationId: string;
+  sessionTokenHash: string;
+  requestId: string;
+  reason: ClosingReason;
 }
 
 export interface AtomicFinalization {

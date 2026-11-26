@@ -18,7 +18,7 @@ Ces règles s'appliquent à tout agent qui travaille dans ce dépôt (orchestrat
 - Au maximum 5 tours de revue par story, puis arrêt et retour au propriétaire. Aucun tour supplémentaire hors BMAD (« reprise technique », autre modèle…) sans un plan qu'il a approuvé.
 - Seul un défaut grave bloque : un résultat faux visible, une donnée perdue ou envoyée à tort, ou une interface bloquée, atteignable dans la configuration locale par défaut. Le reste est noté dans `docs/_bmad-output/implementation-artifacts/deferred-work.md`.
 - Corrige le candidat existant ; ne le jette pas pour le réécrire. Si plusieurs constats ont la même cause, corrige la cause par une règle et ajoute un test qui vérifie cette règle.
-- Pendant les tours, lance seulement les tests ciblés. La suite Playwright complète tourne une fois, sur le candidat final.
+- Pendant les tours, lance seulement les tests ciblés. La suite Playwright complète tourne une fois, sur le candidat final, avec `--global-timeout=0` : la configuration arrête un run au bout de 6 minutes et marque le reste « did not run », ce qui n'est pas un succès.
 
 ## Questions au propriétaire
 

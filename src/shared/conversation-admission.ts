@@ -10,10 +10,10 @@ export function admissionLimits(overrides: Partial<AdmissionLimits> = {}): Admis
   if (Object.values(limits).some((n) => !Number.isSafeInteger(n) || n < 1)) throw new Error('Invalid admission configuration');
   return limits;
 }
-export type SubmitTurnRequest = { requestId: string } & (
-  | { question: string; selection: { resourceIds: string[]; catalogRevision: string; catalogHash: string } }
-  | { retryOfRequestId: string }
-);
+export type RetryEnvelope = { requestId: string; retryOfRequestId: string };
+export type SubmitTurnRequest =
+  | { requestId: string; question: string; selection: { resourceIds: string[]; catalogRevision: string; catalogHash: string } }
+  | RetryEnvelope;
 export type SubmissionIdentity =
   | { kind: 'direct'; question: string; resourceIds: string[]; catalogRevision: string; catalogHash: string }
   | { kind: 'retry'; retryOfRequestId: string };
@@ -33,17 +33,27 @@ export interface AdmittedMessage {
   contextAnchorMessageId: string;
   submissionIdentity: SubmissionIdentity;
   submittedScope: SubmittedScope;
+  // Internal admission/result ordering; never accepted or returned by HTTP.
+  rootResultCutoff?: number;
+  resultSequence?: number;
   // Internal answer-owned provenance; never accepted or returned by HTTP.
   contextReset?: boolean;
   result?: import('./conversation-result.ts').ConversationResult;
 }
 export interface ProcessingLease { requestId: string; attemptId: string; until: number }
 export interface AdmissionState { messages: AdmittedMessage[]; lease: ProcessingLease | null }
-export type AdmissionErrorCode = 'invalid_request' | 'invalid_scope' | 'invalid_retry' | 'request_conflict' | 'request_in_progress' | 'conversation_busy' | 'catalog_stale' | 'scope_unavailable' | 'turn_limit_reached' | 'result_unavailable' | 'provider_unavailable';
+export type AdmissionErrorCode = 'invalid_request' | 'invalid_scope' | 'invalid_retry' | 'request_conflict' | 'request_in_progress' | 'conversation_busy' | 'catalog_stale' | 'scope_unavailable' | 'turn_limit_reached' | 'result_unavailable' | 'provider_unavailable' | 'request_closed';
+// Refusals of a never-admitted request that close it on « Obtenir la réponse ».
+export const CLOSING_REASONS = ['invalid_request', 'invalid_scope', 'invalid_retry', 'catalog_stale', 'scope_unavailable',
+  'turn_limit_reached', 'provider_unavailable', 'conversation_busy'] as const satisfies readonly AdmissionErrorCode[];
+export type ClosingReason = typeof CLOSING_REASONS[number];
+export const isClosingReason = (code: unknown): code is ClosingReason => (CLOSING_REASONS as readonly unknown[]).includes(code);
 export interface CatalogIdentity { catalogRevision: string; catalogHash: string }
 export class AdmissionRejected extends Error {
   readonly code: AdmissionErrorCode;
-  constructor(code: AdmissionErrorCode, readonly currentCatalog?: CatalogIdentity, readonly resumeAt?: string) { super(code); this.name = 'AdmissionRejected'; this.code = code; }
+  constructor(code: AdmissionErrorCode, readonly currentCatalog?: CatalogIdentity, readonly resumeAt?: string, readonly closedReason?: ClosingReason) {
+    super(code); this.name = 'AdmissionRejected'; this.code = code;
+  }
 }
 export function normalizeSubmission(value: unknown): { requestId: string; identity: SubmissionIdentity } {
   try {

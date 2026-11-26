@@ -3,15 +3,17 @@ import type { Clock } from '../ports/Clock.ts';
 import type { ConversationStore } from '../ports/ConversationStore.ts';
 import type { ResourceCatalog } from '../ports/ResourceCatalog.ts';
 import { ConversationUnavailable } from '../shared/conversation.ts';
-import { AdmissionRejected, admissionLimits, countQuestionCharacters, normalizeSubmission, sameIdentity, type AdmissionLimits, type AdmissionOutcome } from '../shared/conversation-admission.ts';
+import { AdmissionRejected, admissionLimits, normalizeSubmission, sameIdentity, type AdmissionLimits, type AdmissionOutcome, type AdmittedMessage } from '../shared/conversation-admission.ts';
+import { checkFrozenScope, checkNewRetry, checkQuestionLength, checkTurnLimit } from './conversation-admission-policy.ts';
 import { authenticateConversation, CONVERSATION_RETENTION_MS } from './conversations.ts';
 
 // Internal service only: acquisition is not a canonical HTTP result. Recovery
-// requires a separate explicit caller action, never a read or an automatic retry.
+// requires an explicit caller action, never a read or an automatic retry.
+// 'obtain' is « Obtenir la réponse »: recover the saved request, else submit it.
 export async function admitConversationQuestion(
   store: ConversationStore, catalog: ResourceCatalog, clock: Clock,
   conversationId: string, authorization: string | undefined, body: unknown,
-  action: 'submit' | 'recover', configuration: Partial<AdmissionLimits> = {},
+  action: 'submit' | 'recover' | 'obtain', configuration: Partial<AdmissionLimits> = {},
   availability?: ProcessingAvailability,
   observeReceipt: (admit: (check?: () => void) => Promise<AdmissionOutcome>) => Promise<AdmissionOutcome> = admit => admit(),
 ): Promise<AdmissionOutcome> {
@@ -33,31 +35,41 @@ export async function admitConversationQuestion(
       // Recheck saved precedence once; never retry processing or remap its scope.
       const { state, saved } = await readSavedState();
       if (saved?.result) return { status: 'completed', message: saved };
-      if (saved && action !== 'recover') return { status: 'interrupted', message: saved };
+      if (saved && action === 'submit') return { status: 'interrupted', message: saved };
       if (rejection.code === 'provider_unavailable' && !saved && state.messages.length >= limits.maxMessages) throw new AdmissionRejected('turn_limit_reached');
       throw rejection;
     };
     const { state, saved } = await readSavedState();
     if (saved?.result) return { status: 'completed', message: saved };
-    if (saved && action !== 'recover') return { status: 'interrupted', message: saved };
+    const recover = action === 'recover' || (action === 'obtain' && !!saved);
+    if (saved && !recover) return { status: 'interrupted', message: saved };
+    let origin: AdmittedMessage | undefined;
     if (!saved) {
       if (action === 'recover') throw new AdmissionRejected('invalid_request');
-      if (identity.kind === 'retry') throw new AdmissionRejected('invalid_retry');
-      if (identity.resourceIds.length) throw new AdmissionRejected('invalid_scope');
-      if (!identity.question.trim() || countQuestionCharacters(identity.question) > limits.maxQuestionCharacters) throw new AdmissionRejected('invalid_request');
-      if (state.messages.length >= limits.maxMessages) throw new AdmissionRejected('turn_limit_reached');
+      if (identity.kind === 'retry') origin = checkNewRetry(state, requestId, identity.retryOfRequestId, limits);
+      else {
+        if (identity.resourceIds.length) throw new AdmissionRejected('invalid_scope');
+        checkQuestionLength(identity.question, limits);
+        checkTurnLimit(state, limits);
+      }
     }
-    const publication = await catalog.readSnapshot();
-    if (!publication || !publication.catalog.documents.length) return await rejectAfterLookup(new AdmissionRejected('scope_unavailable'));
-    if (saved) {
-      if (saved.submittedScope.eligibleDocumentIds.some((id) => !publication.catalog.documents.some((d) => d.documentId === id))) return await rejectAfterLookup(new AdmissionRejected('scope_unavailable'));
-    } else if (identity.kind !== 'direct' || identity.catalogRevision !== publication.catalogRevision || identity.catalogHash !== publication.catalogHash) {
-      return await rejectAfterLookup(new AdmissionRejected('catalog_stale', { catalogRevision: publication.catalogRevision, catalogHash: publication.catalogHash }));
+    const snapshot = await catalog.readSnapshot();
+    const currentCatalog = snapshot && { catalogRevision: snapshot.catalogRevision, catalogHash: snapshot.catalogHash };
+    const frozenScope = (saved ?? origin)?.submittedScope;
+    let publication;
+    try { publication = checkFrozenScope(frozenScope, snapshot); }
+    catch (error) {
+      if (!(error instanceof AdmissionRejected)) throw error;
+      return await rejectAfterLookup(error);
+    }
+    if (!frozenScope && identity.kind === 'direct' && (identity.catalogRevision !== publication.catalogRevision || identity.catalogHash !== publication.catalogHash)) {
+      return await rejectAfterLookup(new AdmissionRejected('catalog_stale', currentCatalog ?? undefined));
     }
     const outage = confirmedProcessingOutage(availability, clock.now().getTime());
     if (outage) return await rejectAfterLookup(new AdmissionRejected('provider_unavailable', undefined, outage.resumeAt));
     return await observeReceipt(check => store.admit({ conversationId, sessionTokenHash: tokenHash, requestId, identity,
-      messageId: crypto.randomUUID(), attemptId: crypto.randomUUID(), recover: action === 'recover', limits, publication }, check));
+      messageId: crypto.randomUUID(), attemptId: crypto.randomUUID(), recover, limits, publication,
+      ...(origin && { retryOriginMessageId: origin.messageId }) }, check));
   } catch (error) {
     if (error instanceof ConversationUnavailable || error instanceof AdmissionRejected) throw error;
     throw new AdmissionRejected('result_unavailable');

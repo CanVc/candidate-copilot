@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { CREATION_UNCERTAINTY_NOTICE, type CreatedConversation } from '../../src/shared/conversation';
 import { countQuestionCharacters, DEFAULT_ADMISSION_LIMITS, type CatalogIdentity } from '../../src/shared/conversation-admission';
-import { canSend, claim, completedTurns, settleRecovery, editDraft, emptyComposer, inputProblem, resolveRejected, settle, type ComposerState, type Attempt, type ReceivedTurn, type TranscriptRow } from './composer-state';
-import { abandonmentDeadline, finalObservation, finalReadDeadline, revalidateAbandonment, verificationDeadline, verificationNow, verifyAttempt, createEntry, endOpening, initialScope, readAdmission, receiveOpening, submitAttempt, type ComparisonEvidence } from './entry-transport';
+import { capturedQuestion, canSend, claim, claimRecovery, claimRetry, clearAccess, editDraft, emptyComposer, inputProblem, isRetry, mergeRead, observationEnded,
+  resolveRejected, retryBlock, settle, waiting, type Attempt, type Authority, type ComposerState, type ReceivedTurn, type Refused, type Rejection, type TranscriptRow } from './composer-state';
+import { createEntry, endOpening, initialScope, observationIntervalMs, observationWindowMs, readConversation, receiveOpening, submitAttempt } from './entry-transport';
 
 import { AnswerTurn } from './AnswerTurn';
 
@@ -14,6 +15,7 @@ const notices = {
   checking: 'Vérification des conditions d’envoi…',
   ready: 'Conversation ouverte.',
   sending: 'Envoi de la question. En attente de confirmation du service local…',
+  waiting: 'Traitement de la question en cours. En attente du résultat…',
   recorded: 'Le service local a enregistré un résultat simulé pour cette question.',
   failed: 'Le service local a enregistré un échec de traitement pour cette question.',
   unknown: 'Résultat inconnu : le service a peut-être enregistré la question. Aucun renvoi automatique.',
@@ -26,53 +28,42 @@ const notices = {
   busy: 'Une autre question est en cours dans cette conversation. Aucun nouvel envoi.',
   limit: 'La limite de questions de cette conversation est atteinte. Les échanges enregistrés restent consultables.',
 };
-function mayVerify(state: ComposerState) {
-  return state.unknown && (!state.recovery || state.recovery.kind === 'unavailable' || state.recovery.kind === 'trackingEnded' || state.recovery.kind === 'postUnconfirmed' || state.recovery.kind === 'interruptedResumable');
-}
+const interruption = 'La question a été enregistrée, mais son traitement a été interrompu.';
 function suppressRepeatedEnter(event: KeyboardEvent<HTMLButtonElement>) {
   // The same held key can reach either button after focus follows the question.
   if (event.key === 'Enter' && event.repeat) event.preventDefault();
 }
-function waiting(state: ComposerState) {
-  return !!state.pending && (!state.unknown || state.recovery?.kind === 'posting' || state.recovery?.kind === 'active');
-}
-const interruption = 'La question a été enregistrée, mais son traitement a été interrompu.';
-function isInterrupted(kind: NonNullable<ComposerState['recovery']>['kind'] | undefined): kind is 'interrupted' | 'interruptedResumable' {
-  return kind === 'interrupted' || kind === 'interruptedResumable';
-}
-function availabilityText(reason: ComposerState['authority']) {
+function availabilityText(reason: Authority) {
   const when = reason.kind === 'processor' && reason.resumeAt ? ` Reprise indiquée à partir du ${new Date(reason.resumeAt).toLocaleString('fr-FR', { timeZone: 'UTC' })} UTC.` : '';
   return notices[reason.kind] + when;
 }
+function reasonText(reason: Rejection) {
+  if (reason.kind === 'invalid') return 'Le service a refusé cette question en raison de sa longueur.';
+  if (reason.kind === 'invalidRetry') return 'Ce réessai n’est pas disponible.';
+  return availabilityText(reason);
+}
+// A refusal under a recorded failure concerns its retry; under an interrupted question, its recovery.
+function refusalText(state: ComposerState, requestId: string, reason: Rejection) {
+  const origin = state.rows.find(row => row.requestId === requestId)?.status === 'completed';
+  return `${origin ? 'Le réessai n’a pas été envoyé.' : 'La reprise n’a pas été acceptée.'} ${reasonText(reason)}`;
+}
 function statusText(state: ComposerState) {
-  if (state.authority.kind === 'access') return state.unknown ? `${notices.access} ${notices.unknown}` : notices.access;
-  if (state.recovery?.kind === 'denied') {
-    const { reason } = state.recovery;
-    return reason.kind === 'invalid' ? 'Le service a refusé cette question.' : reason.kind === 'conflict' ? 'Cet identifiant appartient à une autre demande.' :
-      reason.kind === 'inProgress' ? 'Le service a refusé la reprise : la question était déjà en traitement.' :
-      reason.kind === 'processor' ? `Le service a refusé de traiter cette tentative. ${availabilityText(reason)}` : notices[reason.kind];
+  const { pending, phase, notice } = state;
+  if (state.authority.kind === 'access') return notice?.kind === 'lostUnknown' ? `${notices.access} ${notices.unknown}` : notices.access;
+  if (pending) {
+    const refused = notice?.kind === 'refused' && notice.requestId === pending.body.requestId ? `${refusalText(state, notice.requestId, notice.reason)} ` : '';
+    return refused + notices[phase === 'sending' ? 'sending' : phase === 'waiting' ? 'waiting' : 'unknown'];
   }
-  const kind = state.recovery?.kind;
-  if (isInterrupted(kind)) return interruption + (state.authority.kind === 'limit' ? ` ${notices.limit}` : '');
-  if (state.pending && kind) return {
-    verifying: 'Vérification du résultat en lecture seule…', unavailable: 'Impossible de vérifier le résultat.',
-    active: 'Traitement de la question en cours. En attente du résultat…', trackingEnded: 'Fin du suivi. Dernière information : traitement en cours. Résultat non confirmé.', blocked: availabilityText(state.authority),
-    absent: 'La question ne figure pas dans la conversation.', stale: 'La question ne figure pas dans la conversation et son catalogue a changé.', posting: notices.sending,
-    confirming: 'Vérification de la place du résultat dans la conversation…',
-    postUnconfirmed: state.recovery?.kind === 'postUnconfirmed' && state.recovery.direct ?
-      'La place du résultat dans la conversation n’est pas confirmée. Aucun renvoi automatique.' :
-      'Le résultat de l’envoi effectué après votre demande n’est pas confirmé. Aucun renvoi automatique.',
-  }[kind];
-  if (state.pending) return state.unknown ? notices.unknown : notices.sending;
-  const { notice, authority: reason } = state;
+  const reason = state.authority;
   if (reason.kind === 'identityUnavailable') return notices.identityUnavailable;
-  const turn = notice?.kind === 'recorded' ? state.turns.find(t => t.result.requestId === notice.requestId) : undefined;
-  const recorded = state.lastRejection ? 'La question n’a pas été admise.' :
-    notice?.kind === 'abandoned' ? 'Envoi abandonné. Aucune nouvelle question envoyée.' :
-    turn ? notices[turn.result.status === 'failed' ? 'failed' : 'recorded'] : '';
-  const restored = state.lastRejection?.restoredAtRevision === state.revision ? 'Son texte a été restauré dans le champ.' : '';
+  const turn = notice?.kind === 'recorded' ? state.rows.find(row => row.requestId === notice.requestId)?.result : undefined;
+  const priorRejection = state.lastRejection && !notice;
+  const recorded = notice?.kind === 'refused' ? refusalText(state, notice.requestId, notice.reason) :
+    turn ? notices[turn.status === 'failed' ? 'failed' : 'recorded'] :
+    state.rows.at(-1)?.status === 'interrupted' ? interruption : priorRejection ? 'La question n’a pas été admise.' : '';
+  const restored = priorRejection && state.lastRejection?.restoredAtRevision === state.revision ? 'Son texte a été restauré dans le champ.' : '';
   const guidance = reason.kind !== 'ready' ? availabilityText(reason) : recorded ? '' :
-    state.observed?.length || state.turns.length ? notices.ready : `${notices.ready} Aucune question envoyée.`;
+    state.rows.length ? notices.ready : `${notices.ready} Aucune question envoyée.`;
   return [recorded, restored, guidance].filter(Boolean).join(' ');
 }
 type Screen = 'landing' | 'creating' | 'uncertain' | 'limited' | 'rejected' | 'interrupted' | 'conversation';
@@ -90,6 +81,12 @@ function readLimit(): string {
 function TrustNotice() {
   return <p className="trust">Les échanges sont enregistrés localement et BC peut les relire. L’accès expire 90 jours après la création ; cela ne garantit pas l’effacement des échanges. Ici, le traitement, s’il est disponible, est simulé : aucun texte n’est envoyé à un fournisseur de modèles. Un fournisseur configuré recevrait la question et le contexte utile de la conversation.</p>;
 }
+function pause(ms: number, signal: AbortSignal) {
+  return new Promise<void>(resolve => {
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+  });
+}
 
 export default function PortfolioEntry() {
   const [resume, setResume] = useState(readLimit);
@@ -99,32 +96,30 @@ export default function PortfolioEntry() {
   const [viewer, setViewer] = useState<string | null>(null);
   const lifecycle = useRef<AbortController | null>(null);
   const gate = useRef<'landing' | 'renew' | 'locked'>(screen === 'interrupted' ? 'renew' : 'landing');
-  const session = useRef<{ access: CreatedConversation; lastHealthCatalog: CatalogIdentity; catalogs: CatalogIdentity[] } | null>(null);
+  const session = useRef<{ access: CreatedConversation; scope: CatalogIdentity } | null>(null);
+  const reading = useRef<Promise<void> | null>(null);
+  const observing = useRef(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const refusalCard = useRef<HTMLElement>(null);
   const sendButton = useRef<HTMLButtonElement>(null);
   const returnLink = useRef<HTMLAnchorElement>(null);
   const focusBeforeDenial = useRef<Element | null>(null);
-  const recoveryFocus = useRef<{ attempt: Attempt; anchor: HTMLElement } | null>(null);
-  const recoveryButton = useRef<HTMLButtonElement>(null);
-  const abandonButton = useRef<HTMLButtonElement>(null);
+  const recoveryFocus = useRef<{ requestId: string; anchor: HTMLElement } | null>(null);
   useLayoutEffect(() => {
     const previous = focusBeforeDenial.current;
-    if (previous && !previous.isConnected && document.activeElement === document.body) {
-      returnLink.current?.focus({ preventScroll: true });
-    }
+    if (previous && !previous.isConnected && document.activeElement === document.body) returnLink.current?.focus({ preventScroll: true });
     focusBeforeDenial.current = null;
   }, [state.authority.kind]);
   useLayoutEffect(() => {
+    // After « Obtenir la réponse », hand focus from the question to what replaced the button.
     const focus = recoveryFocus.current;
-    if (!focus) return;
-    const busy = state.pending === focus.attempt && (waiting(state) || state.recovery?.kind === 'verifying' || state.recovery?.kind === 'confirming');
-    if (busy) return;
+    if (!focus || (state.pending?.body.requestId === focus.requestId && waiting(state))) return;
     recoveryFocus.current = null;
-    // Only hand off focus if the visitor is still on this question's anchor.
-    if (document.activeElement !== focus.anchor) return;
-    const target = mayVerify(state) ? recoveryButton.current : state.recovery?.kind === 'stale' ? abandonButton.current :
-      state.notice?.kind === 'recorded' ? document.getElementById(`answer-${state.notice.requestId}`) : null;
+    // A question reported as not admitted leaves the transcript: focus returns to the draft.
+    const removed = !focus.anchor.isConnected;
+    if (document.activeElement !== (removed ? document.body : focus.anchor)) return;
+    const target = removed ? field.current : state.notice?.kind === 'recorded' && state.notice.requestId === focus.requestId ?
+      document.getElementById(`answer-${focus.requestId}`) : focus.anchor.querySelector<HTMLElement>('button.obtain');
     target?.focus({ preventScroll: true });
   }, [state]);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -134,7 +129,7 @@ export default function PortfolioEntry() {
     if (next.authority.kind === 'access') {
       focusBeforeDenial.current = document.activeElement;
       lifecycle.current?.abort(); session.current = null; setViewer(null);
-      next = { ...emptyComposer(), authority: next.authority, unknown: next.unknown };
+      next = clearAccess(next);
     }
     current.current = next; render(next);
   }
@@ -154,134 +149,92 @@ export default function PortfolioEntry() {
     if (screen !== 'landing' && screen !== 'creating') heading.current?.focus();
   }, [screen]);
 
-  function recordVerifiedTurn(attempt: Attempt, authority: ComposerState['authority'], rows: TranscriptRow[]) {
-    const { recovery: _, comparisonRows: _evidence, ...live } = current.current;
-    update({ ...live, authority, observed: rows, turns: completedTurns(rows),
-      notice: { kind: 'recorded', requestId: attempt.body.requestId }, unknown: false, pending: null });
+  type Session = NonNullable<typeof session.current>;
+  const live = (owner: Session, signal: AbortSignal) => !signal.aborted && session.current === owner;
+  // The only conversation read. Reads never overlap; each one is merged by mergeRead.
+  function refresh(owner: Session, signal: AbortSignal, refused?: Refused): Promise<void> {
+    if (reading.current) return reading.current;
+    const run = (async () => {
+      const read = await readConversation(owner.access, signal);
+      if (!live(owner, signal)) return;
+      const state = current.current;
+      if (read.kind !== 'view') { update({ ...state, authority: { kind: read.kind === 'access' ? 'access' : 'unverified' } }); return; }
+      const next = mergeRead(state, read, refused);
+      if (refused && next.pending === refused.attempt && refusalCard.current?.contains(document.activeElement)) field.current?.focus({ preventScroll: true });
+      update(next);
+    })().finally(() => { reading.current = null; });
+    reading.current = run;
+    // Whatever made the request in progress, it is observed until it settles.
+    return run.then(() => {
+      const { pending } = current.current;
+      if (pending && live(owner, signal) && observedWaiting(pending)) void observe(owner, signal, pending);
+    });
   }
-  async function placeReceipt(owner: NonNullable<typeof session.current>, signal: AbortSignal, attempt: Attempt, direct = false) {
-    const { recovery, turns, observed } = current.current;
-    if (recovery?.kind !== 'confirming') return;
-    const { receipt } = recovery;
-    const view = await verifyAttempt(owner.access, attempt, turns, observed ?? [], signal, receipt, owner.catalogs);
-    if (signal.aborted || session.current !== owner || current.current.pending !== attempt) return;
-    if (view.kind === 'access') update({ ...current.current, authority: { kind: 'access' } });
-    else if (view.kind === 'verified' && !view.recovery) recordVerifiedTurn(attempt, view.authority, view.rows);
-    else update({ ...current.current, recovery: { kind: 'postUnconfirmed', receipt, ...(direct ? { direct: true as const } : {}) } });
+  const observedWaiting = (attempt: Attempt) => current.current.pending === attempt && current.current.phase === 'waiting';
+  // While the server reports this request in progress, read at a bounded pace.
+  async function observe(owner: Session, signal: AbortSignal, attempt: Attempt) {
+    if (observing.current) return;
+    observing.current = true;
+    try {
+      const end = Date.now() + observationWindowMs;
+      while (Date.now() < end) {
+        await pause(observationIntervalMs, signal);
+        if (!live(owner, signal) || !observedWaiting(attempt)) return;
+        await refresh(owner, signal);
+        if (!live(owner, signal) || !observedWaiting(attempt)) return;
+      }
+      update(observationEnded(current.current));
+    } finally { observing.current = false; }
+  }
+  // One POST for one claimed attempt, then the reads its outcome calls for.
+  async function post(owner: Session, signal: AbortSignal, attempt: Attempt, action: 'submit' | 'obtain') {
+    const outcome = await submitAttempt(owner.access, attempt, signal, action, current.current.rows);
+    if (!live(owner, signal)) return;
+    const before = current.current, settled = settle(before, attempt, outcome);
+    if (settled === before) return;
+    update(settled);
+    if (settled.authority.kind === 'checking') {
+      const refused = outcome.kind === 'rejected' && !isRetry(attempt) ? { attempt, previousRefusedLength: before.refusedLength } : undefined;
+      await refresh(owner, signal, refused);
+    }
+    if (live(owner, signal) && observedWaiting(attempt)) await observe(owner, signal, attempt);
   }
   async function send() {
     const owner = session.current, signal = lifecycle.current?.signal;
     if (!owner || !signal || signal.aborted) return;
-    // Only a ready composer with no pending attempt may capture under this catalog.
-    const state = current.current, next = claim(state, owner.access.conversationId, owner.lastHealthCatalog);
+    const state = current.current, next = claim(state, owner.access.conversationId, owner.scope);
     if (next === state) return;
     if (document.activeElement === sendButton.current) field.current?.focus({ preventScroll: true });
     update(next);
-    if (!next.pending) return;
-    const attempt = next.pending;
-    const result = await submitAttempt(owner.access, attempt, next.turns, signal, 'direct', next.observed, owner.catalogs);
-    if (signal.aborted || session.current !== owner || current.current.pending !== attempt) return;
-    const settled = settle(current.current, attempt, result);
-    update(settled);
-    // Use the usual post-receipt GET for both placement and admission authority.
-    if (settled.recovery?.kind === 'confirming') return placeReceipt(owner, signal, attempt, true);
-    if (!settled.pending && settled.authority.kind === 'checking') {
-      const { authority, confirmedTurns, observed, refusalEvidence } = await readAdmission(owner.access, settled.turns, signal,
-        { ...(result.kind === 'rejected' ? { refused: attempt } : {}), ...(settled.observed && { observed: settled.observed }), catalogs: owner.catalogs });
-      if (signal.aborted || session.current !== owner || current.current.turns !== settled.turns) return;
-      if (refusalEvidence) {
-        // Only automatic restoration leaves the captured edit revision intact.
-        const text = current.current.revision === attempt.revision ? '' : current.current.text;
-        if (refusalCard.current?.contains(document.activeElement)) field.current?.focus({ preventScroll: true });
-        update({ ...current.current, text, authority, pending: attempt, unknown: true, comparisonRows: refusalEvidence, rejected: null, lastRejection: null, refusedLength: state.refusedLength });
-      } else update({ ...current.current, authority, ...(observed && { observed }), turns: confirmedTurns ?? settled.turns });
-    }
+    if (next.pending) await post(owner, signal, next.pending, 'submit');
   }
-  async function manual(attempt: Attempt, action: 'verify' | 'abandon') {
-    const owner = session.current, signal = lifecycle.current?.signal, before = current.current;
-    if (!owner || !signal || signal.aborted || before.pending !== attempt || !before.unknown) return;
-    const currentOwner = () => !signal.aborted && session.current === owner && current.current.pending === attempt;
-    const abandon = action === 'abandon';
-    if (abandon ? before.recovery?.kind !== 'stale' : !mayVerify(before)) return;
-    const deadline = abandon ? abandonmentDeadline() : verificationDeadline();
-    const button = abandon ? abandonButton.current : recoveryButton.current;
-    const anchor = button?.closest<HTMLElement>('.turn-focus');
+  async function retry(originRequestId: string) {
+    const owner = session.current, signal = lifecycle.current?.signal;
+    if (!owner || !signal || signal.aborted) return;
+    const state = current.current, next = claimRetry(state, owner.access.conversationId, originRequestId);
+    if (next === state) return;
+    update(next);
+    if (next.pending) await post(owner, signal, next.pending, 'submit');
+  }
+  async function obtain(requestId: string, button: HTMLButtonElement) {
+    const owner = session.current, signal = lifecycle.current?.signal;
+    if (!owner || !signal || signal.aborted) return;
+    await reading.current; // A write never overlaps a read.
+    if (!live(owner, signal)) return;
+    const state = current.current, next = claimRecovery(state, owner.access.conversationId, requestId);
+    if (next === state || !next.pending) return;
+    const anchor = button.closest<HTMLElement>('.turn-focus');
     if (anchor && document.activeElement === button) {
-      recoveryFocus.current = { attempt, anchor };
+      recoveryFocus.current = { requestId, anchor };
       anchor.focus({ preventScroll: true });
     }
-    const afterPost = before.recovery?.kind === 'postUnconfirmed' ? before.recovery : undefined;
-    update({ ...before, recovery: { kind: 'verifying' } });
-    const install = (view: Awaited<ReturnType<typeof verifyAttempt>>, phase: 'gesture' | 'final' | 'abandon',
-      uncertain: ComposerState['recovery'] = { kind: 'unavailable' }) => {
-      if (view.kind === 'verified') {
-        const { authority, rows, recovery } = view;
-        if (!recovery) return recordVerifiedTurn(attempt, authority, rows);
-        const { recovery: _, comparisonRows: _evidence, ...live } = current.current;
-        const abandoned = phase === 'abandon' && recovery.kind === 'absent';
-        // Only the timed final read may release an idle interruption without a
-        // recovery POST. Consent can release an absent original, never an admitted one.
-        const release = abandoned || (phase === 'final' && recovery.kind === 'interrupted' && authority.kind === 'ready');
-        // BC decision (2026-11-24): a confirmed interruption that would otherwise
-        // leave the question with no way forward keeps ↻ as a new, separate
-        // gesture: after consent, or after the final read at the cap. Neither
-        // read authorizes a POST; only a later ↻ activation can recover.
-        const resumable = recovery.kind === 'interrupted' && (phase === 'abandon' || (phase === 'final' && authority.kind === 'limit'));
-        const installedRecovery: ComposerState['recovery'] | null = resumable ? { kind: 'interruptedResumable' } :
-          (phase === 'final' || phase === 'abandon') && recovery?.kind === 'active' ? { kind: 'trackingEnded' } : recovery;
-        if (abandoned && anchor && document.activeElement === anchor) field.current?.focus({ preventScroll: true });
-        update({ ...live, authority, observed: rows, turns: completedTurns(rows),
-          ...(abandoned && { notice: { kind: 'abandoned' } }),
-          ...(!abandoned && installedRecovery && { recovery: installedRecovery }),
-          ...(release && { unknown: false, pending: null }) });
-      } else if (view.kind === 'access') update({ ...current.current, authority: { kind: 'access' } });
-      else update({ ...current.current, ...(view.comparisonRows && { comparisonRows: view.comparisonRows }), recovery: uncertain });
-    };
-    const prefix = before.comparisonRows ?? before.observed ?? [];
-    if (abandon) {
-      const view = await revalidateAbandonment(owner.access, attempt, before.turns, prefix, signal, owner.catalogs, deadline);
-      if (currentOwner()) install(verificationNow() < deadline ? view : { kind: 'unavailable' }, 'abandon');
-      return; // Consent never enters either the write or the detached observation path.
-    }
-    // Keep timely attestations for this owner even when the gesture expires.
-    // Only a usable verified view may promote one to the next Send's catalog.
-    let comparisonRows: TranscriptRow[] | undefined;
-    const rememberComparison = (evidence: ComparisonEvidence) => {
-      if (!currentOwner()) return;
-      if ('rows' in evidence) comparisonRows = evidence.rows;
-      else if (!owner.catalogs.some(c => c.catalogHash === evidence.catalog.catalogHash)) owner.catalogs.push(evidence.catalog);
-    };
-    const expired = () => ({ kind: 'unavailable' as const, ...(comparisonRows && { comparisonRows }) });
-    const view = await verifyAttempt(owner.access, attempt, before.turns, prefix, signal,
-      afterPost?.receipt, owner.catalogs, deadline, rememberComparison);
-    if (!currentOwner()) return;
-    const observedAt = verificationNow();
-    if (observedAt >= deadline) {
-      install(expired(), 'gesture', afterPost);
-      return;
-    }
-    if (view.kind === 'verified' && view.catalog) owner.lastHealthCatalog = view.catalog;
-    install(view, 'gesture', afterPost);
-    if (view.kind !== 'verified') return;
-    if (view.recovery?.kind === 'active') {
-      // The original bounded receiver has already settled unknown; it no longer owns a callback.
-      const owns = () => currentOwner() && current.current.recovery?.kind === 'active';
-      const cutoff = finalReadDeadline(deadline, observedAt);
-      const final = await finalObservation(signal, owns, bounded =>
-        verifyAttempt(owner.access, attempt, current.current.turns, view.rows, bounded, undefined, owner.catalogs, cutoff, rememberComparison), observedAt, cutoff);
-      if (owns()) install(verificationNow() < cutoff ? final : expired(), 'final');
-      return; // A final read never authorizes a POST, even on known interruption.
-    }
-    // Only the immediate phase can write. Confirmed stale absence is not 'absent';
-    // an admitted interruption is recoverable with its unchanged envelope.
-    if (!currentOwner() || (view.recovery?.kind !== 'interrupted' && view.recovery?.kind !== 'absent')) return;
-    update({ ...current.current, recovery: { kind: 'posting' } });
-    const outcome = await submitAttempt(owner.access, attempt, current.current.turns, signal,
-      view.recovery.kind === 'interrupted' ? 'recover' : 'submit', view.rows, owner.catalogs);
-    if (!currentOwner()) return;
-    const settled = settleRecovery(current.current, attempt, outcome);
-    update(settled);
-    await placeReceipt(owner, signal, attempt);
+    update(next);
+    await post(owner, signal, next.pending, 'obtain');
+  }
+  async function verifyAgain() {
+    const owner = session.current, signal = lifecycle.current?.signal;
+    if (!owner || !signal || signal.aborted || current.current.pending || reading.current) return;
+    await refresh(owner, signal);
   }
   async function enter(suggestion?: string) {
     if (gate.current !== 'landing' && !(gate.current === 'renew' && suggestion === undefined)) return;
@@ -305,7 +258,7 @@ export default function PortfolioEntry() {
       update(emptyComposer(suggestion)); setScreen('conversation');
       return receiveOpening(lifecycle, controller, initialScope(creation.access, signal), scope => {
         if ('kind' in scope) { update({ ...current.current, authority: scope }); return; }
-        session.current = { access: creation.access, lastHealthCatalog: scope, catalogs: [scope] };
+        session.current = { access: creation.access, scope };
         update({ ...current.current, authority: { kind: 'ready' } });
         if (suggestion !== undefined) return send();
       });
@@ -313,8 +266,7 @@ export default function PortfolioEntry() {
   }
 
   const problem = session.current ? inputProblem(state, state.authority.kind === 'ready' && !state.pending) : null;
-  const sendHint = state.pending ? (waiting(state) ? 'En attente •••' : state.recovery?.kind === 'interruptedResumable' ? 'Traitement interrompu' :
-    mayVerify(state) ? 'Résultat inconnu' : 'Envoi bloqué') :
+  const sendHint = state.pending ? (waiting(state) ? 'En attente •••' : 'Résultat inconnu') :
     state.authority.kind === 'ready' ? null : {
       checking: 'Vérification en cours', limit: 'Limite atteinte', scope: 'Documents indisponibles', stale: 'Catalogue modifié',
       processor: 'Traitement indisponible', access: 'Accès indisponible', busy: 'Conversation occupée',
@@ -324,14 +276,17 @@ export default function PortfolioEntry() {
     update(resolveRejected(current.current, attempt, action));
     field.current?.focus();
   }
-  const latest = state.turns.at(-1);
-  const rejected = state.rejected;
-  const pending = state.pending, observed = state.observed ?? [];
-  const ids = new Set(observed.map(row => row.requestId));
-  const transcript: { requestId: string; question: string; result?: ReceivedTurn['result']; status?: string }[] = [
-    ...observed, ...state.turns.filter(t => !ids.has(t.result.requestId)).map(t => ({ ...t, requestId: t.result.requestId })),
-  ];
-  if (pending && !ids.has(pending.body.requestId)) transcript.push(pending.body);
+  const { pending, rows, rejected, notice } = state;
+  const latest = rows.findLast(row => row.status === 'completed');
+  const items: Array<{ requestId: string; question: string; row?: TranscriptRow }> = rows.map(row => ({ requestId: row.requestId, question: row.question, row }));
+  if (pending && !rows.some(row => row.requestId === pending.body.requestId)) items.push({ requestId: pending.body.requestId, question: capturedQuestion(pending) });
+  function retryReason(turn: ReceivedTurn) {
+    const blocked = retryBlock(state, turn);
+    if (blocked === 'pending') return 'Une autre question attend son résultat.';
+    if (blocked === 'invalid') return 'Cette question dépasse la longueur autorisée pour le réessai.';
+    return blocked ? availabilityText(state.authority) : undefined;
+  }
+  const verifiable = !!session.current && !pending && (state.authority.kind === 'busy' || state.authority.kind === 'unverified');
   const footer = <footer><a href="/?diagnostic">Diagnostic technique local</a></footer>;
   return <main className={screen === 'conversation' ? 'conversation' : 'landing'}>
     {screen === 'landing' || screen === 'creating' ? <>
@@ -356,22 +311,28 @@ export default function PortfolioEntry() {
           <p>Vous pouvez préciser votre contexte ou interroger directement les documents fictifs. Ne partagez pas de mots de passe, de clés API, de journaux confidentiels ni de données personnelles sensibles. Le traitement, lorsqu’il est disponible, est simulé ici, sans fournisseur externe.</p>
         </details>
         <TrustNotice />
-        {transcript.map(({ question, requestId, result, status }) => <div key={requestId} className="turn-focus" tabIndex={-1}>
-          {result ? <AnswerTurn question={question} result={result}
-            headingId={`answer-${requestId}`} viewerAllowed={viewer === requestId} onOpenViewer={() => setViewer(requestId)} /> :
-          <article className="pending-turn" aria-label="Question envoyée, résultat non confirmé">
-            <p className="sent-question">{question}</p>
-            {status === 'interrupted' && (pending?.body.requestId !== requestId || isInterrupted(state.recovery?.kind) || state.recovery?.kind === 'blocked') && <span>Traitement interrompu</span>}
-            {pending?.body.requestId === requestId && <>
-              {waiting(state) && <span aria-hidden="true" className="waiting"><span className="assistant-badge">Assistant</span> ••• </span>}
-              {mayVerify(state) && <button ref={recoveryButton} type="button" aria-label="Obtenir la réponse"
-                onKeyDown={suppressRepeatedEnter} onClick={() => void manual(pending, 'verify')}>↻</button>}
-              {state.recovery?.kind === 'stale' && <button ref={abandonButton} type="button"
-                onKeyDown={suppressRepeatedEnter} onClick={() => void manual(pending, 'abandon')}>Confirmer l’abandon de cet envoi sans envoyer de question</button>}
-            </>}
-          </article>}
-        </div>)}
-        <section className="receipt" aria-label="État de la conversation"><p role="status" className={waiting(state) ? 'visually-hidden' : undefined}>{statusText(state)}</p></section>
+        {items.map(({ question, requestId, row }) => {
+          const mine = pending?.body.requestId === requestId, result = row?.status === 'completed' ? row.result : undefined;
+          const obtainable = mine ? state.phase === 'unknown' : !pending && row?.status === 'interrupted';
+          const refused = notice?.kind === 'refused' && notice.requestId === requestId ? notice.reason : undefined;
+          return <div key={requestId} className="turn-focus" tabIndex={-1}>
+            {result ? <AnswerTurn question={question} result={result}
+              headingId={`answer-${requestId}`} viewerAllowed={viewer === requestId} onOpenViewer={() => setViewer(requestId)}
+              retry={{ activate: () => void retry(requestId), blocked: retryReason({ question, result }) }} /> :
+            <article className="pending-turn" aria-label="Question envoyée, résultat non confirmé">
+              <p className="sent-question">{question}</p>
+              {row?.status === 'interrupted' && !mine && <span>Traitement interrompu</span>}
+              {mine && waiting(state) && <span aria-hidden="true" className="waiting"><span className="assistant-badge">Assistant</span> ••• </span>}
+              {obtainable && <button type="button" className="obtain" aria-label="Obtenir la réponse"
+                onKeyDown={suppressRepeatedEnter} onClick={event => void obtain(requestId, event.currentTarget)}>↻</button>}
+            </article>}
+            {refused && <p className="meta turn-notice">{refusalText(state, requestId, refused)}</p>}
+          </div>;
+        })}
+        <section className="receipt" aria-label="État de la conversation" tabIndex={-1}>
+          <p role="status" className={waiting(state) ? 'visually-hidden' : undefined}>{statusText(state)}</p>
+          {verifiable && <button type="button" onKeyDown={suppressRepeatedEnter} onClick={() => void verifyAgain()}>Vérifier à nouveau</button>}
+        </section>
         {state.authority.kind === 'access' && <a ref={returnLink} href="/">Retour à l’entrée sans créer de conversation</a>}
         {rejected && <section ref={refusalCard} className="card rejected" aria-label="Question non admise"><h2>Question non admise</h2>
           <p>{rejected.attempt.body.question}</p>
@@ -383,8 +344,8 @@ export default function PortfolioEntry() {
         {footer}
       </div>
       <form className="composer" onSubmit={event => { event.preventDefault(); void send(); }}>
-        <label htmlFor="question">{!transcript.length ? 'Votre première question' : 'Votre prochaine question'}</label>
-        {latest && <button type="button" className="read-latest" onClick={() => document.getElementById(`answer-${latest.result.requestId}`)?.focus()}>Lire le dernier résultat</button>}
+        <label htmlFor="question">{!items.length ? 'Votre première question' : 'Votre prochaine question'}</label>
+        {latest && <button type="button" className="read-latest" onClick={() => document.getElementById(`answer-${latest.requestId}`)?.focus()}>Lire le dernier résultat</button>}
         <textarea ref={field} id="question" value={state.text} required readOnly={!session.current}
           aria-invalid={!!state.text && !!problem} aria-describedby={problem ? "count input-guidance" : "count"} rows={3}
           onChange={event => update(editDraft(current.current, event.currentTarget.value))} />

@@ -19,9 +19,20 @@ Vous pouvez préparer la question suivante et modifier votre sélection. Ces cha
 
 ## Vérifier ou réessayer ?
 
-**Résultat inconnu après la perte de la confirmation d’envoi :** utilisez le seul bouton ↻ « Obtenir la réponse », sous la question dans le chat. Il n’apparaît pas pendant l’attente normale. Ce geste vérifie l’état de l’envoi original : la lecture ne compte aucun tour. Si la question est déjà enregistrée et que sa reprise est permise, le même geste peut reprendre son traitement sans tour supplémentaire. Si elle n’a pas encore été enregistrée et que l’envoi est permis, le geste peut transmettre la question originale : seule sa première admission compte, une seule fois. Votre nouveau brouillon n’est pas envoyé et aucune relance n’est programmée.
+**Résultat inconnu :** si la confirmation d’un envoi se perd, un seul bouton ↻ « Obtenir la réponse » apparaît sous la question dans le chat, jamais dans la zone de saisie ni pendant une attente normale. Un clic demande au service ce qu’est devenue cette question précise :
 
-**Échec technique confirmé :** utilisez l’icône « Réessayer » **sur la question échouée dans le chat**, pas dans la zone de saisie. Elle renvoie le texte et les ressources de cette question, même si votre sélection actuelle a changé. C’est un nouvel envoi : il consomme un tour s’il est accepté et reste soumis aux limites. Votre brouillon et votre sélection actuelle restent intacts. Si une ressource n’est plus disponible, l’application ne doit pas élargir silencieusement la recherche.
+- si sa réponse est enregistrée, elle s’affiche une fois ;
+- si elle est en cours de traitement, l’attente normale reprend ;
+- si son traitement a été interrompu, il reprend, sans tour supplémentaire ;
+- si le service ne l’a jamais reçue, il la traite comme un premier envoi : seule cette admission compte comme un tour.
+
+Si le service ne l’a jamais reçue et ne peut plus l’accepter (catalogue modifié, limite atteinte, traitement indisponible…), la question est présentée comme non admise. Son texte reste disponible pour un nouvel envoi explicite, et l’envoi d’origine ne pourra plus jamais être enregistré. Votre brouillon n’est jamais envoyé par ce geste, et rien n’est relancé automatiquement.
+
+**Question interrompue :** une question enregistrée dont le traitement a été interrompu garde ce même bouton ↻ « Obtenir la réponse » sur sa ligne.
+
+**Échec technique enregistré et réessayable :** utilisez l’icône ↻ « Réessayer » **sur la question échouée dans le chat**, pas dans la zone de saisie. Elle crée un nouvel envoi, sans remplacer l’échec précédent. Le service reprend le texte, le périmètre documentaire et le contexte d’origine, pas le sujet abordé depuis. Seule l’admission du réessai compte comme un nouveau tour. Votre brouillon reste intact. Si un blocage connu empêche le réessai, l’icône reste visible avec sa raison. Si le service refuse le réessai, par exemple parce qu’un document de son périmètre a été retiré, la raison s’affiche sous la question, sans élargir la recherche. Si la confirmation du réessai se perd, « Obtenir la réponse » s’applique à ce nouvel envoi.
+
+**« Vérifier à nouveau » :** quand l’application ne peut pas confirmer que la conversation peut recevoir une nouvelle question (lecture impossible, autre traitement en cours), ce bouton relit l’état de la conversation sans rien envoyer. Ce n’est ni « Obtenir la réponse » ni « Réessayer ».
 
 Une réponse partielle, un refus ou une demande de précision ne constitue pas un échec technique : poursuivez normalement la conversation. Il n’y a pas de réessai automatique.
 

@@ -63,15 +63,3 @@
 - source_spec: `docs/_bmad-output/implementation-artifacts/spec-2-8-commit-complete-results-atomically-and-replay-them-faithfully.md`
   summary: Measure canonical graph reconstruction and repeated authenticated preflight read costs (medium, unverified).
   evidence: R2-B5/B6 identify repeated per-block filtering of snapshot edges and multiple auth/history reads on new POST. No current bounded-conversation CPU/latency/D1 limit failure was demonstrated. Benchmark representative maximum graphs and query timings before grouping edges or reusing preflight state; preserve canonical order, authentication-before-body/replay and atomic race guards.
-
-- source_spec: `docs/_bmad-output/implementation-artifacts/spec-2-18-verify-unknown-outcomes-and-recover-the-original-submission-manually.md`
-  summary: After the detached final read confirms an interruption while sending is still possible, the original question stays unanswered in this session (medium, by BC decision).
-  evidence: BC decision of 2026-11-24 keeps the round-1 fix (the composer is released for the next draft, no ↻) instead of re-locking the draft behind ↻. Offering both requires the client to track an interrupted original separately from the single pending capture. The server already supports non-last recovery.
-
-- source_spec: `docs/_bmad-output/implementation-artifacts/spec-2-18-verify-unknown-outcomes-and-recover-the-original-submission-manually.md`
-  summary: No in-session recheck once a verified competing owner clears, or after a same-request `409 request_in_progress` whose attempt may still save a result (low).
-  evidence: Round-12 finding R12-4 (cases 31 and 34). The frozen matrix requires truthful busy/denial handling and no fallback, not a recheck control. Reload-time observation belongs to 2.21.
-
-- source_spec: `docs/_bmad-output/implementation-artifacts/spec-2-18-verify-unknown-outcomes-and-recover-the-original-submission-manually.md`
-  summary: Optional 2.18 browser witnesses not yet written: stale/cap refusal racing a conditional first admission, canonical 401 on the conditional POST, `pagehide` aborting an in-flight detached GET, and Enter repeat after the abandonment focus handoff (low).
-  evidence: Round-12 findings R12-3, R12-5, R12-6, R12-7 and R12-8. The source wiring was checked and no defect was demonstrated. These are coverage gaps only.

@@ -1,3 +1,5 @@
+import type { CatalogIdentity } from './conversation-admission.ts';
+
 export interface CreationWindow { day: number; expiresAt: number }
 export interface CreationAllowance extends CreationWindow { dailyKey: string; pseudonym: string; limit: number }
 
@@ -8,7 +10,8 @@ export interface CreatedConversation {
 
 export interface ConversationView {
   conversationId: string;
-  transcript: Array<Omit<import('./conversation-admission.ts').AdmittedMessage, 'submissionIdentity' | 'contextAnchorMessageId'> & { status: 'completed' | 'in_progress' | 'interrupted' }>;
+  currentCatalog?: CatalogIdentity;
+  transcript: Array<Omit<import('./conversation-admission.ts').AdmittedMessage, 'submissionIdentity' | 'contextAnchorMessageId' | 'contextReset' | 'rootResultCutoff' | 'resultSequence'> & { retryOfRequestId?: string; status: 'completed' | 'in_progress' | 'interrupted' }>;
   processing: { status: 'idle' } | { status: 'in_progress'; requestId: string };
   admission: { available: true } | { available: false; reason: 'processing_unavailable' | 'conversation_busy' | 'turn_limit_reached' | 'scope_unavailable'; resumeAt?: string };
 }

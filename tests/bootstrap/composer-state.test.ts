@@ -1,12 +1,15 @@
 import { expect, it, vi } from 'vitest';
-import { claim, editDraft, emptyComposer, resolveRejected, settle, settleRecovery, type Attempt, type ComposerState } from '../../frontend/src/composer-state';
-import { DEFAULT_ADMISSION_LIMITS } from '../../src/shared/conversation-admission';
+import { claim, claimRecovery, claimRetry, completedTurns, editDraft, emptyComposer, mergeRead, observationEnded, resolveRejected, retryBlock, settle, type Attempt, type ComposerState, type DirectAttempt, type ReceivedTurn, type TranscriptRow } from '../../frontend/src/composer-state';
+import { DEFAULT_ADMISSION_LIMITS, type SubmittedScope } from '../../src/shared/conversation-admission';
 import { completeResult, controlledFailure, validateConversationResult } from '../../src/shared/conversation-result';
 const ready = (text: string): ComposerState => ({ ...emptyComposer(text), authority: { kind: 'ready' } });
 const scope = { catalogHash: 'a'.repeat(64), catalogRevision: 'b'.repeat(40) };
-const send = (state: ComposerState) => claim(state, 'one', scope);
+// claim only ever captures a direct question.
+const send = (state: ComposerState) => claim(state, 'one', scope) as ComposerState & { pending: DirectAttempt | null };
+const rowOf = ({ question, result }: ReceivedTurn): TranscriptRow => ({ requestId: result.requestId, messageId: result.messageId, question,
+  submittedScope: result.submittedScope, ...(result.retryOfRequestId !== undefined && { retryOfRequestId: result.retryOfRequestId }), status: 'completed', result });
 const rejection = { kind: 'rejected', reason: { kind: 'invalid' } } as const;
-const saved = (attempt: Attempt) => ({ kind: 'saved', turn: { question: attempt.body.question, result: controlledFailure({ requestId: attempt.body.requestId,
+const saved = (attempt: DirectAttempt) => ({ kind: 'saved', turn: { question: attempt.body.question, result: controlledFailure({ requestId: attempt.body.requestId,
   messageId: crypto.randomUUID(), submittedScope: { version: 1, mode: 'global_public', ...scope, resources: [], eligibleDocumentIds: ['doc'] } }, 'processing_unavailable') } } as const);
 
 it('keeps the entire invalid draft, captures once only when admissible', () => {
@@ -32,12 +35,13 @@ it('only the matching attempt can finish; admission comes from the server even a
   expect(settle(later, send(ready('else')).pending!, receipt)).toBe(later);
   expect(settle(later, attempt, saved(send(ready('else')).pending!))).toBe(later);
   const done = settle(later, attempt, receipt);
-  expect(done).toMatchObject({ authority: { kind: 'checking' }, pending: null, turns: [receipt.turn], text: later.text, revision: later.revision });
+  expect(done).toMatchObject({ authority: { kind: 'checking' }, pending: null, text: later.text, revision: later.revision });
+  expect(completedTurns(done.rows)).toEqual([receipt.turn]);
   expect(send(done)).toBe(done);
   const other = claim(ready('two'), 'different', scope); expect(settle(other, attempt, receipt)).toBe(other);
   const history = Array.from({ length: DEFAULT_ADMISSION_LIMITS.maxMessages - 1 }, (_, i) => saved(send(ready(`Earlier ${i}`)).pending!).turn);
-  const cap = settle({ ...later, turns: history }, attempt, receipt);
-  expect(cap.turns).toHaveLength(DEFAULT_ADMISSION_LIMITS.maxMessages);
+  const cap = settle({ ...later, rows: history.map(rowOf) }, attempt, receipt);
+  expect(cap.rows).toHaveLength(DEFAULT_ADMISSION_LIMITS.maxMessages);
   expect(cap.authority.kind).toBe('checking'); expect(send(cap)).toBe(cap);
   expect(send({ ...cap, authority: { kind: 'ready' } }).pending?.body.question).toBe(later.text);
   const blocked = { ...cap, authority: { kind: 'limit' } } as const; expect(send(blocked)).toBe(blocked);
@@ -50,8 +54,8 @@ it.each(['messageId', 'answerId'] as const)('treats a reused %s on a fresh reque
   expect(reply.turn.result.requestId).not.toBe(receipt.turn.result.requestId);
   reply.turn.result[field] = receipt.turn.result[field];
   const later = editDraft(second, 'Unsent draft'), unknown = settle(later, attempt, reply);
-  expect(unknown).toEqual({ ...later, unknown: true });
-  expect(unknown.turns).toEqual([receipt.turn]); expect(unknown.pending).toBe(attempt); expect(send(unknown)).toBe(unknown);
+  expect(unknown).toEqual({ ...later, phase: 'unknown' });
+  expect(completedTurns(unknown.rows)).toEqual([receipt.turn]); expect(unknown.pending).toBe(attempt); expect(send(unknown)).toBe(unknown);
 });
 it('restores an untouched revision but never silently restores after edit-then-clear', () => {
   const sent = send(ready('original')), a = sent.pending!;
@@ -64,7 +68,7 @@ it('restores an untouched revision but never silently restores after edit-then-c
   expect(send(originalAgain)).toBe(originalAgain);
   expect(restored).toMatchObject({ pending: null, text: 'original', rejected: null });
   const cleared = editDraft(editDraft(sent, 'other'), ''), refused = settle(cleared, a, rejection);
-  expect(refused).toMatchObject({ text: '', revision: 2, pending: null, rejected: { attempt: a, reason: rejection.reason }, turns: [] });
+  expect(refused).toMatchObject({ text: '', revision: 2, pending: null, rejected: { attempt: a, reason: rejection.reason }, rows: [] });
   expect(resolveRejected(refused, a, 'restore')).toMatchObject({ text: 'original', revision: 3, rejected: null });
   const newer = editDraft(refused, 'new'); expect(resolveRejected(newer, a, 'restore')).toBe(newer);
   expect(resolveRejected(newer, a, 'discard')).toMatchObject({ text: 'new', rejected: null });
@@ -94,8 +98,8 @@ it.each([
   const later = editDraft(second, 'Unsent'), reply = saved(attempt);
   reply.turn.result.submittedScope.eligibleDocumentIds = ids;
   const observed = settle(later, attempt, reply);
-  if (coherent) expect(observed.turns).toEqual([receipt.turn, reply.turn]);
-  else { expect(observed).toEqual({ ...later, unknown: true }); expect(send(observed)).toBe(observed); }
+  if (coherent) expect(completedTurns(observed.rows)).toEqual([receipt.turn, reply.turn]);
+  else { expect(observed).toEqual({ ...later, phase: 'unknown' }); expect(send(observed)).toBe(observed); }
 });
 
 it.each(['intact', 'new citation label', 'block', 'excerpt ID', 'text', 'documentId', 'sourcePath',
@@ -104,7 +108,7 @@ it.each(['intact', 'new citation label', 'block', 'excerpt ID', 'text', 'documen
   'new chunk moved file', 'new chunk changed title', 'path reassigned', 'other file same title', 'renamed in new revision',
   'after EOF', 'after EOF in another document', 'after EOF in another revision'])(
   'checks persisted IDs and hash-bound fields separately from reusable passage identities: %s', variant => {
-  const reply = (attempt: Attempt) => {
+  const reply = (attempt: DirectAttempt) => {
     const { messageId, requestId, submittedScope } = saved(attempt).turn.result;
     submittedScope.eligibleDocumentIds = ['doc', 'other'];
     const result = completeResult({ ...attempt.body, messageId, requestId, submittedScope, createdAt: '2026-11-25T13:33:00.000Z',
@@ -176,54 +180,110 @@ it.each(['intact', 'new citation label', 'block', 'excerpt ID', 'text', 'documen
   }
   validateConversationResult(result); // Each receipt is canonical in isolation.
   const edited = editDraft(second, 'Brouillon'), observed = settle(edited, a, two);
-  expect(observed.turns[0]).toEqual(original);
-  if (['intact', 'new citation label', 'new revision', 'new chunk', 'different context', 'partial overlap', 'new revision and hash', 'updated in new revision', 'other file same title', 'renamed in new revision', 'after EOF in another document', 'after EOF in another revision'].includes(variant)) expect(observed).toMatchObject({ pending: null, turns: [one.turn, two.turn], text: edited.text, unknown: false });
-  else { expect(observed).toEqual({ ...edited, unknown: true }); expect(send(observed)).toBe(observed); }
+  expect(completedTurns(observed.rows)[0]).toEqual(original);
+  if (['intact', 'new citation label', 'new revision', 'new chunk', 'different context', 'partial overlap', 'new revision and hash', 'updated in new revision', 'other file same title', 'renamed in new revision', 'after EOF in another document', 'after EOF in another revision'].includes(variant)) { expect(observed).toMatchObject({ pending: null, text: edited.text }); expect(completedTurns(observed.rows)).toEqual([one.turn, two.turn]); }
+  else { expect(observed).toEqual({ ...edited, phase: 'unknown' }); expect(send(observed)).toBe(observed); }
 });
 
-it('recovery keeps the receipt off the transcript until its ordinal is confirmed, without consuming newer edits', () => {
-  const sent = send(ready('  Ancienne question ?  ')), a = sent.pending!, receipt = saved(a), result = receipt.turn.result;
-  const following = saved(send(ready('Une question ultérieure')).pending!).turn;
-  const row = { messageId: result.messageId, requestId: result.requestId, question: a.body.question, submittedScope: result.submittedScope, createdAt: '2026-11-24T00:00:00.000Z', status: 'interrupted' as const };
-  const later = { ...row, messageId: following.result.messageId, requestId: following.result.requestId, question: following.question, result: following.result, status: 'completed' as const };
-  const state: ComposerState = { ...editDraft(sent, 'Brouillon suivant'), rejected: { attempt: send(ready('Refus distinct')).pending!, reason: { kind: 'invalid' } },
-    observed: [row, later], turns: [following], unknown: true, recovery: { kind: 'posting' } };
-  const done = settleRecovery(state, a, receipt);
-  expect(done.observed).toBe(state.observed); expect(done.turns).toBe(state.turns);
-  expect(done.recovery).toEqual({ kind: 'confirming', receipt: receipt.turn });
-  expect(done.pending).toBe(a); expect(done.text).toBe(state.text); expect(done.revision).toBe(state.revision); expect(done.rejected).toBe(state.rejected);
-  expect(settleRecovery(done, a, rejection)).toBe(done); expect(settleRecovery(state, state.rejected!.attempt, receipt)).toBe(state);
-  for (const bad of [saved(a), rejection, { ...receipt, turn: { ...receipt.turn, result: { ...result, submittedScope: { ...result.submittedScope, eligibleDocumentIds: ['other'] } } } }]) {
-    const blocked = settleRecovery(state, a, bad); expect(blocked.pending).toBe(a); expect(blocked.recovery).toEqual(bad === rejection ? { kind: 'denied', reason: rejection.reason } : { kind: 'postUnconfirmed' }); expect(blocked.observed).toBe(state.observed);
-    expect(blocked.text).toBe(state.text); expect(blocked.rejected).toBe(state.rejected);
+// The model added for « Obtenir la réponse » and « Réessayer »: the server
+// decides each request's fate; reads are merged strictly; one request is pending.
+const submittedScope: SubmittedScope = { version: 1, mode: 'global_public', ...scope, resources: [], eligibleDocumentIds: ['doc'] };
+const createdAt = (i: number) => new Date(Date.parse('2026-11-25T13:30:00.000Z') + i * 1000).toISOString();
+const view = (rows: TranscriptRow[], authority: { kind: 'ready' | 'busy' | 'limit' } = { kind: 'ready' }) => ({ rows, authority });
+const rowFor = (attempt: DirectAttempt, status: 'in_progress' | 'interrupted', i = 0): TranscriptRow =>
+  ({ requestId: attempt.body.requestId, messageId: `m-${attempt.body.requestId}`, question: attempt.body.question, createdAt: createdAt(i), submittedScope, status });
+function confirmedTurns(...questions: string[]) {
+  let state = ready('');
+  for (const [i, question] of questions.entries()) {
+    const sent = send(editDraft({ ...state, authority: { kind: 'ready' } }, question)), done = settle(sent, sent.pending!, saved(sent.pending!));
+    state = mergeRead(done, view(done.rows.map((row, j) => ({ ...row, createdAt: row.createdAt ?? createdAt(i + j) }))));
+  }
+  return state;
+}
+
+it('installs a read that confirms the known rows; a row this page never sent is evidence, never history or permission', () => {
+  const state = confirmedTurns('Premier');
+  expect(state.rows[0]!.createdAt).toBe(createdAt(0)); expect(state.authority).toEqual({ kind: 'ready' });
+  const foreign = { ...rowOf(saved(send(ready('Autre')).pending!).turn), createdAt: createdAt(1) };
+  expect(mergeRead(state, view([...state.rows, foreign]))).toEqual({ ...state, authority: { kind: 'unverified' } });
+  expect(mergeRead(state, view([...state.rows, foreign], { kind: 'limit' }))).toEqual({ ...state, authority: { kind: 'limit' } });
+});
+
+it('refuses a read that drops, reorders, retimes or regresses a known row', () => {
+  const state = confirmedTurns('Premier', 'Second'), [a, b] = state.rows as [TranscriptRow, TranscriptRow];
+  const unverified = { ...state, authority: { kind: 'unverified' } };
+  for (const rows of [[], [a], [b, a], [a, { ...b, createdAt: createdAt(9) }], [a, { ...b, status: 'interrupted', result: undefined } as unknown as TranscriptRow],
+    [a, { ...b, question: 'Autre' }], [a, { ...b, submittedScope: { ...submittedScope, catalogRevision: 'c'.repeat(40) } }]] as TranscriptRow[][]) {
+    expect(mergeRead(state, view(rows))).toEqual(unverified);
   }
 });
 
-it('distinguishes an installed empty prefix from no prefix when settling a direct receipt', () => {
-  const sent = send(ready('  Nouvelle question  ')), attempt = sent.pending!, receipt = saved(attempt);
-  const edited = editDraft(sent, 'Brouillon distinct');
-  const installed = { ...edited, observed: [] };
-  const confirming = settle(installed, attempt, receipt);
-  expect(confirming).toEqual({ ...installed, unknown: true, recovery: { kind: 'confirming', receipt: receipt.turn } });
-  expect(confirming.pending).toBe(attempt);
-  expect(confirming.observed).toBe(installed.observed);
-  expect(confirming.turns).toBe(installed.turns);
-  expect(send(confirming)).toBe(confirming);
-  expect(edited.observed).toBeUndefined();
-  expect(settle(edited, attempt, receipt)).toEqual({ ...edited, authority: { kind: 'checking' }, pending: null,
-    turns: [receipt.turn], notice: { kind: 'recorded', requestId: attempt.body.requestId } });
+it('a read settles the pending request: a result shows once, in progress waits, an interruption hands over to its row', () => {
+  const sent = send(ready('  Question ?  ')), attempt = sent.pending! as DirectAttempt;
+  const unknown = settle(editDraft(sent, 'Brouillon'), attempt, { kind: 'unknown' });
+  expect(unknown).toMatchObject({ pending: attempt, phase: 'unknown', text: 'Brouillon' });
+  // Its own POST in flight decides; a read never takes over a sending request.
+  expect(mergeRead(sent, view([rowFor(attempt, 'in_progress')], { kind: 'busy' }))).toMatchObject({ pending: attempt, phase: 'sending' });
+  const active = mergeRead(unknown, view([rowFor(attempt, 'in_progress')], { kind: 'busy' }));
+  expect(active).toMatchObject({ pending: attempt, phase: 'waiting', authority: { kind: 'busy' }, text: 'Brouillon' });
+  expect(observationEnded(active)).toMatchObject({ pending: attempt, phase: 'unknown' });
+  const interrupted = mergeRead(active, view([rowFor(attempt, 'interrupted')]));
+  expect(interrupted).toMatchObject({ pending: null, rows: [rowFor(attempt, 'interrupted')], authority: { kind: 'ready' } });
+  const result = { ...saved(attempt).turn.result, messageId: `m-${attempt.body.requestId}` }, completed = { ...rowFor(attempt, 'in_progress'), status: 'completed', result } as TranscriptRow;
+  const settled = mergeRead(active, view([completed]));
+  expect(settled).toMatchObject({ pending: null, notice: { kind: 'recorded', requestId: attempt.body.requestId }, text: 'Brouillon' });
+  expect(settled.rows).toEqual([completed]);
 });
 
-it('keeps the next direct receipt off reconciled history without releasing its capture or replacing edits', () => {
-  const previous = saved(send(ready('Question réconciliée')).pending!).turn;
-  const row = { requestId: previous.result.requestId, messageId: previous.result.messageId, question: previous.question,
-    submittedScope: previous.result.submittedScope, result: previous.result, status: 'completed' as const, createdAt: '2026-11-24T00:00:00.000Z' };
-  const sent = send({ ...ready('  Nouvelle question  '), turns: [previous], observed: [row] }), a = sent.pending!;
-  const edited = editDraft(sent, 'Brouillon distinct'), receipt = saved(a);
-  const confirming = settle(edited, a, receipt);
-  expect(confirming).toEqual({ ...edited, unknown: true, recovery: { kind: 'confirming', receipt: receipt.turn } });
-  expect(confirming.pending).toBe(a); expect(confirming.turns).toBe(sent.turns); expect(confirming.observed).toBe(sent.observed);
-  expect(send(confirming)).toBe(confirming); expect(settle(confirming, a, receipt)).toBe(confirming);
-  const refused = settle(edited, a, rejection);
-  expect(refused).toMatchObject({ pending: null, text: edited.text, rejected: { attempt: a, reason: rejection.reason }, observed: [row] });
+it('« Obtenir la réponse » claims one exact envelope once: the unknown pending request, else an interrupted row', () => {
+  const sent = send(ready('Question')), attempt = sent.pending! as DirectAttempt;
+  const unknown = settle(editDraft(sent, 'Brouillon'), attempt, { kind: 'unknown' });
+  const claimed = claimRecovery(unknown, 'one', attempt.body.requestId);
+  expect(claimed).toMatchObject({ pending: attempt, phase: 'sending', text: 'Brouillon' });
+  expect(claimRecovery(claimed, 'one', attempt.body.requestId)).toBe(claimed);
+  expect(claimRecovery(unknown, 'one', 'other')).toBe(unknown);
+  expect(claimRecovery({ ...unknown, authority: { kind: 'access' } }, 'one', attempt.body.requestId).phase).toBe('unknown');
+  expect(settle(claimed, attempt, { kind: 'inProgress' })).toMatchObject({ pending: attempt, phase: 'waiting' });
+  // A recorded interruption is recovered with its recorded identity, never the draft.
+  const row = rowFor(attempt, 'interrupted'), idle: ComposerState = { ...ready('Brouillon'), rows: [row] };
+  const recovering = claimRecovery(idle, 'one', row.requestId);
+  expect(recovering.pending).toEqual({ conversationId: 'one', revision: -1, body: { requestId: row.requestId, question: row.question, selection: { ...scope, resourceIds: [] } } });
+  expect(recovering).toMatchObject({ phase: 'sending', text: 'Brouillon' });
+  expect(claimRecovery(recovering, 'one', row.requestId)).toBe(recovering);
+  expect(claimRecovery({ ...idle, rows: [rowFor(attempt, 'in_progress')] }, 'one', row.requestId).pending).toBe(null);
+  // A refused recovery keeps the request pending until a read installs its row.
+  const held = settle(recovering, recovering.pending!, { kind: 'held', reason: { kind: 'scope' } });
+  expect(held).toMatchObject({ phase: 'unknown', authority: { kind: 'checking' }, notice: { kind: 'refused', requestId: row.requestId, reason: { kind: 'scope' } } });
+  expect(mergeRead(held, view([row]))).toMatchObject({ pending: null, rows: [row], notice: { kind: 'refused', requestId: row.requestId } });
+  const retryRow: TranscriptRow = { ...row, requestId: 'retry', messageId: 'retry-m', retryOfRequestId: 'origin' };
+  expect(claimRecovery({ ...idle, rows: [retryRow] }, 'one', 'retry').pending).toEqual({ conversationId: 'one',
+    body: { requestId: 'retry', retryOfRequestId: 'origin' }, question: row.question, scope: submittedScope });
+});
+
+it('a read containing a refused request contradicts its refusal: the fate is unknown again and nothing is installed', () => {
+  const sent = send(ready('Essai trop long')), a = sent.pending! as DirectAttempt;
+  const refused = settle(editDraft(sent, 'Autre'), a, rejection);
+  expect(refused).toMatchObject({ rejected: { attempt: a }, authority: { kind: 'checking' }, refusedLength: 15 });
+  const contradicted = mergeRead(refused, view([rowFor(a, 'in_progress')], { kind: 'busy' }), { attempt: a, previousRefusedLength: null });
+  expect(contradicted).toMatchObject({ pending: a, phase: 'unknown', rejected: null, lastRejection: null, refusedLength: null, text: 'Autre', authority: { kind: 'unverified' }, rows: [] });
+  // Without the refusal context the same row is foreign evidence.
+  expect(mergeRead(refused, view([rowFor(a, 'in_progress')], { kind: 'busy' }))).toEqual({ ...refused, authority: { kind: 'busy' } });
+});
+
+it('« Réessayer » claims a retryable failure without touching the draft; its refusal is reported under the origin', () => {
+  const origin = saved(send(ready('Question échouée')).pending!).turn;
+  const state: ComposerState = { ...ready('Brouillon'), rows: [{ ...rowOf(origin), createdAt: createdAt(0) }] };
+  const retried = claimRetry(state, 'one', origin.result.requestId);
+  expect(retried.pending).toMatchObject({ conversationId: 'one', body: { retryOfRequestId: origin.result.requestId }, question: origin.question, scope: origin.result.submittedScope });
+  expect(retried).toMatchObject({ text: 'Brouillon', phase: 'sending' });
+  expect(retryBlock(retried, origin)).toBe('pending'); expect(claimRetry(retried, 'one', origin.result.requestId)).toBe(retried);
+  expect(retryBlock({ ...state, authority: { kind: 'stale' } }, origin)).toBe(null);
+  expect(retryBlock({ ...state, authority: { kind: 'busy' } }, origin)).toBe('busy');
+  const attempt = retried.pending!;
+  expect(settle(retried, attempt, { kind: 'rejected', reason: { kind: 'scope' } })).toMatchObject({ pending: null, text: 'Brouillon',
+    authority: { kind: 'checking' }, notice: { kind: 'refused', requestId: origin.result.requestId, reason: { kind: 'scope' } } });
+  expect(settle(retried, attempt, { kind: 'rejected', reason: { kind: 'limit' } }).authority).toEqual({ kind: 'limit' });
+  expect(settle(retried, attempt, { kind: 'unknown' })).toMatchObject({ pending: attempt, phase: 'unknown', text: 'Brouillon' });
+  const notRetryable = { ...state, rows: [rowOf({ ...origin, result: { ...origin.result, error: { ...origin.result.error!, retryable: false } } })] };
+  expect(claimRetry(notRetryable, 'one', origin.result.requestId)).toBe(notRetryable);
 });

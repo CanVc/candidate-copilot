@@ -77,3 +77,10 @@ html:has(.modal-sheet:modal) { overflow: hidden; }
 .saved-excerpt blockquote { margin: .6rem 0; border-inline-start: 2px solid var(--source-border); padding-inline-start: .7rem; }
 .saved-excerpt dd { margin: 0 0 .4rem; }
 .saved-excerpt dt { font-weight: bold; }
+
+/* A disabled historical action remains focusable so its visible reason is also announced. */
+.turn-retry { display: flex; align-items: center; justify-content: flex-end; gap: .6rem; margin-block: -.5rem .7rem; }
+.turn-retry button { flex: none; min-width: 44px; min-height: 44px; padding: .4rem; }
+.turn-retry button[aria-disabled="true"] { cursor: default; color: var(--muted); background: var(--warm-white); border-color: var(--card-border); }
+.turn-retry p { margin: 0; }
+.turn-notice { margin-block: -.5rem .8rem; text-align: end; }

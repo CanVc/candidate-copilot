@@ -1325,19 +1325,19 @@ So that a timeout cannot duplicate my question or submit my newer draft by mista
 **And** no recorded technical failure or fresh request identity is invented (FR-8, AR28, AR35).
 
 **Given** one activation, guarded against double activation,
-**When** the authenticated GET settles the original request’s state,
-**Then** remove ↻ on a known state: display a terminal once; if active, show normal waiting without another POST; if absent and admissible, submit the exact original; if interrupted and recovery is permitted, resume it. No second click. Either POST leads to normal waiting then the result,
-**And** the GET itself never admits, renews a lease, processes or consumes a turn. Disable activation during the action. End waiting on authoritative settlement or renewed uncertainty, even without the initial POST receiver; only an unknown outcome warrants ↻ again (AR35).
+**When** one POST of the exact original envelope with the explicit « obtain » action reaches the server,
+**Then** the server alone decides, atomically: a saved terminal is displayed once; an active request shows normal waiting with bounded side-effect-free reads and no other POST; an interrupted request is recovered in place; a never-admitted admissible request is admitted once. No second click, and ↻ is removed on a known state,
+**And** reads never admit, renew a lease, process or consume a turn. Disable activation during the action. End waiting on authoritative settlement or renewed uncertainty; only an unknown outcome or a confirmed interruption warrants ↻ again (AR35).
 
 **Given** an interrupted admitted message,
 **When** explicit recovery reuses its exact envelope,
 **Then** original message/scope/count and original interpretation context are preserved and its result occupies the original transcript position,
 **And** newer draft/rejected text remain untouched; an expired attempt cannot seize another live owner's lease (AR23).
 
-**Given** a never-admitted not-found submission with stale catalog,
-**When** GET confirms absence and no active processing,
-**Then** abandoning it for a fresh current-catalog question requires explicit Visitor confirmation,
-**And** no automatic identity/body substitution, resubmission or false terminal failure occurs (AR35).
+**Given** a never-admitted submission the server can no longer admit (stale catalog, cap, unavailable scope or processing),
+**When** ↻ reaches the server,
+**Then** the server closes that request id and the browser reports the question as not admitted, its text available for an explicit new send,
+**And** the original can never be admitted later; no automatic identity/body substitution, resubmission or false terminal failure occurs (AR35).
 
 **Given** access loss or failed verification,
 **When** recovery cannot proceed,

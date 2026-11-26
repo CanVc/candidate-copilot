@@ -23,7 +23,7 @@ const CREATION_BODY_LIMIT_BYTES = 1024;
 const admissionMessages: Record<AdmissionErrorCode, string> = {
   invalid_request: 'Vérifiez le format de la demande et la longueur de la question avant de l’envoyer.',
   invalid_scope: 'Vérifiez la sélection et le catalogue. Seul le périmètre public global est disponible ici.',
-  invalid_retry: 'Cette relance n’est pas disponible. Consultez le résultat de la question d’origine.',
+  invalid_retry: 'Ce réessai n’est pas disponible.',
   catalog_stale: 'Actualisez le catalogue, vérifiez votre sélection puis envoyez explicitement la question.',
   scope_unavailable: 'Les documents du périmètre initial sont indisponibles. Le périmètre ne sera pas élargi.',
   request_conflict: 'Cet identifiant appartient à une autre demande. Conservez le texte et le périmètre d’origine pour la vérifier.',
@@ -32,6 +32,7 @@ const admissionMessages: Record<AdmissionErrorCode, string> = {
   turn_limit_reached: 'La limite de questions de cette conversation est atteinte. Les résultats enregistrés restent consultables.',
   provider_unavailable: 'Le traitement est actuellement indisponible. Conservez votre question.',
   result_unavailable: 'Impossible de récupérer le résultat pour le moment.',
+  request_closed: 'Cette question n’a pas été reçue et ne pourra plus l’être. Elle n’a pas été envoyée.',
 };
 
 export function createWorker(clockOverride?: Clock, addressAdapter = trustedCreationAddress, options: {
@@ -120,9 +121,8 @@ export function createWorker(clockOverride?: Clock, addressAdapter = trustedCrea
       const catalog = new D1ResourceCatalog(context.env?.DB);
       const processor: ConversationProcessor | undefined = compose && { process: (message, processingContext) =>
         compose(catalog, new D1Retriever(context.env.DB)).process(message, processingContext) };
-      const action = context.req.header('X-Submission-Action');
-      return context.json(await submitConversationQuestion(store, catalog, clock, processor, id, authorization, body, limits, options.availability, timing, options.timer,
-        action === 'recover' ? 'recover' : action === 'submit' ? 'conditionalSubmit' : 'submit'), 200);
+      const action = context.req.header('X-Submission-Action') === 'obtain' ? 'obtain' : 'submit';
+      return context.json(await submitConversationQuestion(store, catalog, clock, processor, id, authorization, body, limits, options.availability, timing, options.timer, action), 200);
     } catch (error) {
       if (error instanceof ConversationUnavailable) {
         context.header('WWW-Authenticate', 'Bearer');
@@ -134,7 +134,8 @@ export function createWorker(clockOverride?: Clock, addressAdapter = trustedCrea
       return context.json({ ...(requestId === undefined ? {} : { requestId }),
         ...(error instanceof AdmissionRejected && error.currentCatalog ? error.currentCatalog : {}), error: {
         code, message: admissionMessages[code],
-        ...(code === 'provider_unavailable' && error instanceof AdmissionRejected && error.resumeAt ? { resumeAt: error.resumeAt } : {}),
+        ...(code === 'request_closed' && error instanceof AdmissionRejected && error.closedReason ? { reason: error.closedReason } : {}),
+        ...((code === 'provider_unavailable' || code === 'request_closed') && error instanceof AdmissionRejected && error.resumeAt ? { resumeAt: error.resumeAt } : {}),
         retryable: code === 'result_unavailable', retryMode: code === 'result_unavailable' ? 'same_request' : 'none',
       } }, status);
     }
@@ -149,6 +150,7 @@ export function createWorker(clockOverride?: Clock, addressAdapter = trustedCrea
         context.header('WWW-Authenticate', 'Bearer');
         return context.json({ error: 'conversation_unavailable' }, 401);
       }
+      if (error instanceof AdmissionRejected && error.code === 'invalid_request') return context.json({ error: 'invalid_request' }, 400);
       return context.json({ error: 'conversation_dependency_unavailable' }, 503);
     }
   });

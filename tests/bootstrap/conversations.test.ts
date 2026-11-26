@@ -17,6 +17,7 @@ function fixture() {
   const store: ConversationStore = {
     finalize: vi.fn(),
     readAdmissionState: vi.fn(async () => ({ messages: [], lease: null })),
+    close: vi.fn(),
     admit: vi.fn(),
     dailyCreationKey: vi.fn(async () => 'a'.repeat(64)),
     cleanupCreationLimits: vi.fn(async () => {}),
@@ -111,6 +112,7 @@ describe('conversation creation and authenticated reads', () => {
     await app.request(`http://worker/api/conversations/${a.conversationId}?sessionToken=${a.sessionToken}`, {}, f.env);
     expect(f.prepare).not.toHaveBeenCalled();
   });
+
 
   it.each([
     { Origin: '' }, { Origin: 'null' }, { Origin: 'https://foreign.invalid' },

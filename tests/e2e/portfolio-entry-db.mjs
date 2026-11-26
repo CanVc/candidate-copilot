@@ -31,7 +31,7 @@ try {
       (SELECT count(*) FROM messages) AS messages, (SELECT count(*) FROM answers) AS answers`).first()));
   } else if (process.argv[2] === 'remove-publication') {
     await db.batch(['active_publication', 'public_chunks_fts', 'public_chunks', 'public_documents'].map(table => db.prepare(`DELETE FROM ${table}`)));
-  } else if (process.argv[2] === 'seed') {
+  } else if (['seed', 'replace-full', 'replace-withdrawn'].includes(process.argv[2])) {
     // Exactly these approved fictional development copies, never a content directory walk.
     const revision = '4323afe312f43b6b87a014abee062e03e12f6022';
     const pinned = {
@@ -39,13 +39,15 @@ try {
       'projet-prototype-prets.md': '945a1f3d2d853205085fec7f6246bd1a415b3c09e9b3b65913e4fcba35f01e2a',
       'projet-reperage-reserves.md': '18dd57a7dc4eeeb8c1c86d22122125068f859dfb04d117b7ffac3c2d3ae10121',
     };
-    const bundle = assembleValidatedArtifacts(Object.entries(pinned).map(([name, hash]) => {
+    const entries = Object.entries(pinned).filter(([name]) => process.argv[2] !== 'replace-withdrawn' || name !== 'projet-reperage-reserves.md');
+    const bundle = assembleValidatedArtifacts(entries.map(([name, hash]) => {
       const path = `content/public/${name}`, bytes = readFileSync(join(root, path));
       if (createHash('sha256').update(bytes).digest('hex') !== hash) throw new Error('Unexpected public fixture');
       return { path, bytes };
     }), revision);
     const search = JSON.parse(bundle.files[`search-artifacts.${bundle.searchHash}.json`]);
     await db.batch([
+      ...(process.argv[2] === 'seed' ? [] : ['active_publication', 'public_chunks_fts', 'public_chunks', 'public_documents'].map(table => db.prepare(`DELETE FROM ${table}`))),
       ...search.documents.map(d => db.prepare('INSERT INTO public_documents VALUES (?,?,?,?)').bind(d.documentId, d.sourcePath,
         JSON.stringify(d), search.chunks.filter(c => c.documentId === d.documentId).length)),
       ...search.chunks.flatMap(c => [db.prepare('INSERT INTO public_chunks VALUES (?,?,?,?)').bind(c.chunkId,c.documentId,c.ordinal,JSON.stringify(c)),

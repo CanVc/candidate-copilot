@@ -4,7 +4,7 @@ import type { AnswerBlock, ConversationResult, SourceExcerpt } from '../../src/s
 export type SavedExcerpt = Omit<SourceExcerpt, 'documentId' | 'sourceChunkId' | 'contentHash' | 'sourceTitle'> & {
   documentId: string | null; sourceChunkId: string | null; contentHash: string | null; sourceTitle: string | null;
 };
-export type SavedAnswer = Pick<ConversationResult, 'blocks' | 'language' | 'status'> & { sourceExcerpts: SavedExcerpt[] };
+export type SavedAnswer = Pick<ConversationResult, 'blocks' | 'language' | 'status' | 'error'> & { sourceExcerpts: SavedExcerpt[] };
 export type PassageFile = { key: string; title: string; excerpts: SavedExcerpt[] };
 
 export function savedIndex(saved: readonly SavedExcerpt[]) {

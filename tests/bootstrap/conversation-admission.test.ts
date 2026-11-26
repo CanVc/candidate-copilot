@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { admitConversationQuestion } from '../../src/application/conversation-admission.ts';
 import { CONVERSATION_RETENTION_MS, hashSessionToken, readConversation } from '../../src/application/conversations.ts';
 import { AdmissionRejected, admissionLimits, countQuestionCharacters, normalizeSubmission, sameIdentity, type AdmissionState } from '../../src/shared/conversation-admission.ts';
+import { controlledFailure } from '../../src/shared/conversation-result.ts';
 import { ConversationUnavailable } from '../../src/shared/conversation.ts';
 import type { AtomicAdmission, ConversationStore } from '../../src/ports/ConversationStore.ts';
 import type { PublicPublication } from '../../src/ports/ResourceCatalog.ts';
@@ -27,15 +28,21 @@ async function fixture() {
     create: vi.fn(), cleanupCreationLimits: vi.fn(), dailyCreationKey: vi.fn(),
     findAuthenticated: vi.fn(async (id, credential, after) => exists && id === conversationId && credential === tokenHash && new Date(created).toISOString() > after ? { conversationId } : null),
     readAdmissionState: vi.fn(async () => structuredClone(state)),
+    close: vi.fn(),
     admit: vi.fn(async (command: AtomicAdmission) => {
       if (!exists || now >= created + CONVERSATION_RETENTION_MS) throw new ConversationUnavailable();
       let message = state.messages.find((m) => m.requestId === command.requestId);
       const status = message ? 'recovered' as const : 'admitted' as const;
       if (!message) {
-        if (command.identity.kind !== 'direct') throw new Error('unsupported fixture');
-        message = { messageId: command.messageId, requestId: command.requestId, question: command.identity.question, createdAt: clock.now().toISOString(),
-          contextAnchorMessageId: command.messageId, submissionIdentity: command.identity, submittedScope: { version: 1, mode: 'global_public', resources: [],
-            catalogRevision: command.publication.catalogRevision, catalogHash: command.publication.catalogHash, eligibleDocumentIds: command.publication.catalog.documents.map((d) => d.documentId) } };
+        if (command.identity.kind === 'retry') {
+          const origin = state.messages.find(row => row.messageId === command.retryOriginMessageId)!;
+          message = { messageId: command.messageId, requestId: command.requestId, question: origin.question, createdAt: clock.now().toISOString(),
+            contextAnchorMessageId: origin.contextAnchorMessageId, submittedScope: origin.submittedScope, submissionIdentity: command.identity };
+        } else {
+          message = { messageId: command.messageId, requestId: command.requestId, question: command.identity.question, createdAt: clock.now().toISOString(),
+            contextAnchorMessageId: command.messageId, submissionIdentity: command.identity, submittedScope: { version: 1, mode: 'global_public', resources: [],
+              catalogRevision: command.publication.catalogRevision, catalogHash: command.publication.catalogHash, eligibleDocumentIds: command.publication.catalog.documents.map((d) => d.documentId) } };
+        }
         state.messages.push(message);
       }
       state.lease = { requestId: command.requestId, attemptId: command.attemptId, until: now + command.limits.leaseMilliseconds };
@@ -247,5 +254,40 @@ describe('conversation-admission portable service', () => {
     expect(view.transcript[0]?.status).toBe('in_progress'); expect(JSON.stringify(view)).not.toContain(f.state.lease!.attemptId);
     expect(view.transcript[0]).not.toHaveProperty('submissionIdentity'); expect(f.state).toEqual(original);
     f.advance(); expect((await readConversation(f.store, f.clock, conversationId, `Bearer ${token}`, f.catalog)).transcript[0]?.status).toBe('interrupted');
+  });
+});
+
+
+describe('fresh retry admission', () => {
+  const retry = { requestId: 'new-retry', retryOfRequestId: 'request-1' };
+  async function failedOrigin() {
+    const f = await fixture(); await f.submit(); f.advance();
+    const origin = f.state.messages[0]!;
+    origin.result = controlledFailure(origin, 'processing_unavailable');
+    f.state.lease = null; f.store.admit = vi.mocked(f.store.admit).mockClear();
+    return { f, origin };
+  }
+  it('validates the attempt at length/cap, then copies the same snapshot under additions', async () => {
+    const { f, origin } = await failedOrigin(), before = structuredClone(origin);
+    await expect(f.submit(retry, 'submit', { maxQuestionCharacters: 1 })).rejects.toMatchObject({ code: 'invalid_request' });
+    await expect(f.submit(retry, 'submit', { maxMessages: 1 })).rejects.toMatchObject({ code: 'turn_limit_reached' });
+    await expect(f.submit(retry, 'recover')).rejects.toMatchObject({ code: 'invalid_request' });
+    expect(f.store.admit).not.toHaveBeenCalled();
+    f.catalog.readSnapshot.mockResolvedValue({ ...publication, catalogHash: 'd'.repeat(64), catalog: { ...publication.catalog, documents: [...publication.catalog.documents, { documentId: 'added', sourcePath: 'content/public/added.md' }] } });
+    const added = await f.submit(retry);
+    expect(added.status).toBe('admitted');
+    expect(added.message).toMatchObject({ question: origin.question, submittedScope: origin.submittedScope, contextAnchorMessageId: origin.messageId });
+    expect(f.store.admit).toHaveBeenCalledWith(expect.objectContaining({ retryOriginMessageId: origin.messageId }), undefined);
+    expect(f.state.messages[0]).toEqual(before);
+  });
+  it('enforces trusted availability and retention without acquiring or probing a provider', async () => {
+    const { f } = await failedOrigin();
+    const availability = vi.fn(() => ({ confirmedUnavailable: true as const }));
+    const submit = () => admitConversationQuestion(f.store, f.catalog, f.clock, conversationId, `Bearer ${token}`, retry, 'submit', {}, availability);
+    await expect(submit()).rejects.toMatchObject({ code: 'provider_unavailable' });
+    expect(availability).toHaveBeenCalledOnce(); expect(f.store.admit).not.toHaveBeenCalled();
+    f.advance(CONVERSATION_RETENTION_MS);
+    await expect(submit()).rejects.toBeInstanceOf(ConversationUnavailable);
+    expect(availability).toHaveBeenCalledOnce(); expect(f.state.messages).toHaveLength(1);
   });
 });

@@ -1,6 +1,7 @@
 import { confirmedProcessingOutage, type ProcessingAvailability } from '../ports/ProcessingAvailability.ts';
 import type { ResourceCatalog } from '../ports/ResourceCatalog.ts';
-import { DEFAULT_ADMISSION_LIMITS } from '../shared/conversation-admission.ts';
+import { retryProvenance } from '../shared/conversation-result.ts';
+import { AdmissionRejected, DEFAULT_ADMISSION_LIMITS } from '../shared/conversation-admission.ts';
 import { creationPseudonym, creationWindow } from './conversation-creation-limits.ts';
 import { ConversationRateLimited } from '../shared/conversation.ts';
 import type { Clock } from '../ports/Clock.ts';
@@ -63,8 +64,8 @@ export async function readConversation(store: ConversationStore, clock: Clock, c
     };
     return {
       conversationId,
-      transcript: state.messages.map(({ submissionIdentity: _identity, contextAnchorMessageId: _anchor, contextReset: _reset, ...message }) => ({
-        ...message, status: message.result ? 'completed' : active?.requestId === message.requestId ? 'in_progress' : 'interrupted',
+      transcript: state.messages.map(({ submissionIdentity, contextAnchorMessageId: _anchor, contextReset: _reset, rootResultCutoff: _cutoff, resultSequence: _sequence, ...message }) => ({
+        ...message, ...retryProvenance(submissionIdentity), status: message.result ? 'completed' : active?.requestId === message.requestId ? 'in_progress' : 'interrupted',
       })),
       processing: active ? { status: 'in_progress', requestId: active.requestId } : { status: 'idle' },
       admission: active ? { available: false, reason: 'conversation_busy' } : state.messages.length >= limits.maxMessages
@@ -72,7 +73,7 @@ export async function readConversation(store: ConversationStore, clock: Clock, c
           ? { available: false, reason: 'scope_unavailable' } : readiness(),
     };
   } catch (error) {
-    if (error instanceof ConversationUnavailable) throw error;
+    if (error instanceof ConversationUnavailable || error instanceof AdmissionRejected) throw error;
     throw new ConversationDependencyUnavailable();
   }
 }

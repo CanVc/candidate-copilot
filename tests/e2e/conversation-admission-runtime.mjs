@@ -269,6 +269,42 @@ try {
   await db.prepare('DELETE FROM conversations WHERE id = ?').bind(recoveryRace.conversationId).run();
   assert.equal((await rows(recoveryRace)).length, 0);
   assert.equal((await db.prepare('SELECT * FROM conversation_processing_leases WHERE conversation_id = ?').bind(recoveryRace.conversationId).all()).results.length, 0);
+  // « Obtenir la réponse » closes a never-admitted request when the service refuses
+  // it (here: no processor composed); nothing can admit that requestId afterwards.
+  const closing = await create();
+  const obtain = (c, input, time = 0, worker = one) => worker.fetch(`http://local/api/conversations/${c.conversationId}/messages`, { method: 'POST',
+    headers: { Origin: origin, Authorization: `Bearer ${c.sessionToken}`, 'Content-Type': 'application/json', 'X-Submission-Action': 'obtain', 'X-Fixture-Now': at(time) },
+    body: JSON.stringify(input) }).then(async (response) => ({ status: response.status, body: await response.json() }));
+  const closures = async (c) => (await db.prepare('SELECT request_id, reason FROM conversation_closed_requests WHERE conversation_id = ? ORDER BY request_id').bind(c.conversationId).all()).results;
+  const leases = async (c) => (await db.prepare('SELECT * FROM conversation_processing_leases WHERE conversation_id = ?').bind(c.conversationId).all()).results;
+  const neverSent = body();
+  const firstClosure = await obtain(closing, neverSent);
+  assert.equal(firstClosure.status, 409);
+  assert.equal(firstClosure.body.requestId, neverSent.requestId);
+  assert.equal(firstClosure.body.error.code, 'request_closed'); assert.equal(firstClosure.body.error.reason, 'provider_unavailable');
+  assert.deepEqual(await closures(closing), [{ request_id: neverSent.requestId, reason: 'provider_unavailable' }]);
+  assert.deepEqual(await send(closing, neverSent), { error: 'request_closed' }, 'the delayed original can never be admitted');
+  assert.deepEqual(await send(closing, neverSent, { worker: two }), { error: 'request_closed' });
+  const repeated = await obtain(closing, neverSent, 0, two);
+  assert.equal(repeated.status, 409); assert.equal(repeated.body.error.code, 'request_closed'); assert.equal(repeated.body.error.reason, 'provider_unavailable');
+  assert.equal((await rows(closing)).length, 0); assert.equal((await leases(closing)).length, 0);
+  // Closure lands between the service checks and the atomic admission: the mutation itself refuses.
+  const racedClosure = body(), gated = send(closing, racedClosure, { gate: 'closure-race' });
+  await waiting('closure-race');
+  assert.equal((await obtain(closing, racedClosure)).body.error.code, 'request_closed');
+  await release('closure-race');
+  assert.deepEqual(await gated, { error: 'request_closed' });
+  assert.equal((await rows(closing)).length, 0); assert.equal((await leases(closing)).length, 0);
+  // An admitted request is never closed: its own state answers the gesture.
+  const admittedFirst = body();
+  assert.equal((await send(closing, admittedFirst)).status, 'admitted');
+  const inProgress = await obtain(closing, admittedFirst);
+  assert.equal(inProgress.status, 409); assert.equal(inProgress.body.error.code, 'request_in_progress');
+  const interruptedRefusal = await obtain(closing, admittedFirst, 40_000);
+  assert.equal(interruptedRefusal.status, 503); assert.equal(interruptedRefusal.body.error.code, 'provider_unavailable');
+  assert.deepEqual((await closures(closing)).map((row) => row.request_id).sort(), [neverSent.requestId, racedClosure.requestId].sort());
+  assert.equal((await rows(closing)).length, 1);
+
   // Actual Chromium uses the authenticated public GET only. No production
   // message POST/UI or browser-canonical transcript is introduced by the fixture.
   const browser = await chromium.launch({ executablePath: process.argv[2], env: process.env });

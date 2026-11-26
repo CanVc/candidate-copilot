@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { isRetryableFailure } from '../../src/shared/conversation-result';
 import { passageFiles, savedIndex, type PassageFile, type SavedAnswer, type SavedExcerpt } from './passage-sources';
 
 const labels = { answered: 'Réponse', partial: 'Réponse partielle', clarification: 'Demande de précision', refused: 'Refus', failed: 'Échec du traitement' };
@@ -75,9 +76,13 @@ function SourceViewer({ files, selected, panel, id, close }: {
   </dialog>;
 }
 
-export function AnswerTurn({ question, result, headingId, viewerAllowed = true, onOpenViewer }: { question: string; result: SavedAnswer; headingId?: string; viewerAllowed?: boolean; onOpenViewer?: () => void }) {
+export function AnswerTurn({ question, result, headingId, viewerAllowed = true, onOpenViewer, retry }: {
+  question: string; result: SavedAnswer; headingId?: string; viewerAllowed?: boolean; onOpenViewer?: () => void;
+  retry?: { activate: () => void; blocked?: string | undefined };
+}) {
   const column = useRef<HTMLElement>(null);
   const viewerId = useId();
+  const questionId = useId(), retryLabel = useId(), retryReason = useId();
   const activation = useRef(0);
   const [panel, setPanel] = useState(false);
   const [selected, setSelected] = useState<Selection | null>(null);
@@ -106,7 +111,16 @@ export function AnswerTurn({ question, result, headingId, viewerAllowed = true, 
   }, [result]);
   const active = passages.find(({ block }) => block.blockId === selected?.blockId);
   return <article ref={column} className="answer-turn" aria-label="Échange enregistré">
-    <p className="sent-question">{question}</p>
+    <p id={questionId} className="sent-question">{question}</p>
+    {retry && isRetryableFailure(result) && <div className="turn-retry">
+      <button type="button" aria-labelledby={`${retryLabel} ${questionId}`} aria-disabled={!!retry.blocked}
+        aria-describedby={retry.blocked ? retryReason : undefined}
+        onKeyDown={event => { if (event.key === 'Enter' && event.repeat) event.preventDefault(); }}
+        onClick={() => { if (!retry.blocked) retry.activate(); }}>
+        <span className="visually-hidden" id={retryLabel}>Réessayer :</span><span aria-hidden="true">↻</span>
+      </button>
+      {retry.blocked && <p id={retryReason} className="meta">{retry.blocked}</p>}
+    </div>}
     <section className="saved-answer"><h2 id={headingId} tabIndex={-1}>{labels[result.status]}</h2>
       {passages.map(({ block, files }) => {
         const showing = viewerAllowed && selected?.blockId === block.blockId;

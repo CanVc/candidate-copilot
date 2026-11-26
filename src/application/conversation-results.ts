@@ -1,24 +1,59 @@
 import { attemptTiming, beforeCutoff, startAttemptTimer, type AttemptTiming, type AttemptTimer } from '../shared/attempt-timing.ts';
 import type { ProcessingAvailability } from '../ports/ProcessingAvailability.ts';
 import { assertContextResetResult } from '../shared/professional-intent.ts';
-import { contextFallbackLanguage, resolveConversationContext } from './conversation-context.ts';
+import { contextFallbackLanguage, maskLateAnswers, resolveConversationContext } from './conversation-context.ts';
 import type { Clock } from '../ports/Clock.ts';
 import type { ConversationStore } from '../ports/ConversationStore.ts';
 import type { ConversationProcessor } from '../ports/ConversationProcessor.ts';
 import type { ResourceCatalog } from '../ports/ResourceCatalog.ts';
-import { admissionLimits, AdmissionRejected, normalizeSubmission, sameIdentity, type AdmissionLimits } from '../shared/conversation-admission.ts';
+import { admissionLimits, AdmissionRejected, isClosingReason, normalizeSubmission, sameIdentity, type AdmissionLimits } from '../shared/conversation-admission.ts';
 import { completeResult, controlledFailure, type ConversationResult } from '../shared/conversation-result.ts';
 import { ConversationUnavailable } from '../shared/conversation.ts';
 import { admitConversationQuestion } from './conversation-admission.ts';
 import { authenticateConversation, CONVERSATION_RETENTION_MS } from './conversations.ts';
 
+// 'obtain' is the explicit « Obtenir la réponse » gesture for one exact envelope:
+// saved result → replay; same request live → request_in_progress; interrupted →
+// recover; never admitted → admit. A refusal of a never-admitted request closes
+// it, so the original POST can never be admitted afterwards (request_closed).
 export async function submitConversationQuestion(
   store: ConversationStore, catalog: ResourceCatalog, clock: Clock, processor: ConversationProcessor | undefined,
   conversationId: string, authorization: string | undefined, body: unknown, limits: Partial<AdmissionLimits> = {},
   availability?: ProcessingAvailability, timingOverrides: Partial<AttemptTiming> = {}, timer: AttemptTimer = startAttemptTimer,
-  action: 'submit' | 'recover' | 'conditionalSubmit' = 'submit',
+  action: 'submit' | 'obtain' = 'submit',
 ): Promise<ConversationResult> {
   const tokenHash = await authenticateConversation(store, clock, conversationId, authorization);
+  try {
+    return await submitOnce(store, catalog, clock, processor, conversationId, tokenHash, authorization, body, limits, availability, timingOverrides, timer, action);
+  } catch (error) {
+    if (action !== 'obtain' || !(error instanceof AdmissionRejected) || !isClosingReason(error.code)) throw error;
+    const { requestId, identity } = normalizeSubmission(body);
+    let closure;
+    try { closure = await store.close({ conversationId, sessionTokenHash: tokenHash, requestId, reason: error.code }); }
+    catch (closeError) {
+      if (closeError instanceof ConversationUnavailable) throw closeError;
+      throw new AdmissionRejected('result_unavailable');
+    }
+    if (closure.kind === 'closed') {
+      throw new AdmissionRejected('request_closed', undefined, closure.reason === 'provider_unavailable' ? error.resumeAt : undefined, closure.reason);
+    }
+    // Admitted first: report its saved state, never recover it automatically.
+    const state = await store.readAdmissionState(conversationId, tokenHash, new Date(clock.now().getTime() - CONVERSATION_RETENTION_MS).toISOString())
+      .catch(() => { throw new AdmissionRejected('result_unavailable'); });
+    if (!state) throw new ConversationUnavailable();
+    const saved = state.messages.find(m => m.requestId === requestId);
+    if (saved && !sameIdentity(saved.submissionIdentity, identity)) throw new AdmissionRejected('request_conflict');
+    if (saved?.result) return saved.result;
+    if (state.lease?.requestId === requestId && state.lease.until > clock.now().getTime()) throw new AdmissionRejected('request_in_progress');
+    throw error;
+  }
+}
+
+async function submitOnce(
+  store: ConversationStore, catalog: ResourceCatalog, clock: Clock, processor: ConversationProcessor | undefined,
+  conversationId: string, tokenHash: string, authorization: string | undefined, body: unknown, limits: Partial<AdmissionLimits>,
+  availability: ProcessingAvailability | undefined, timingOverrides: Partial<AttemptTiming>, timer: AttemptTimer, action: 'submit' | 'obtain',
+): Promise<ConversationResult> {
   try {
     const { requestId, identity } = normalizeSubmission(body);
     // Replay needs neither live publication nor configured processing, even at cap.
@@ -28,19 +63,15 @@ export async function submitConversationQuestion(
     if (saved && !sameIdentity(saved.submissionIdentity, identity)) throw new AdmissionRejected('request_conflict');
     if (saved?.result) return saved.result;
     if (state.lease && state.lease.until > clock.now().getTime()) throw new AdmissionRejected(state.lease.requestId === requestId ? 'request_in_progress' : 'conversation_busy');
-    // A known denial of this conditional execution says nothing about whether
-    // the original was admitted. Saved replay, identity and live owners win.
-    if (!processor) {
-      const conditional = action === 'conditionalSubmit' || (action === 'recover' && saved);
-      throw new AdmissionRejected(conditional ? 'provider_unavailable' : 'result_unavailable');
-    }
+    // Saved replay, identity and live owners win over missing processing.
+    if (!processor) throw new AdmissionRejected(action === 'obtain' ? 'provider_unavailable' : 'result_unavailable');
     const timing = attemptTiming(timingOverrides);
     const configuredLimits = admissionLimits(limits);
     const duration = Math.min(configuredLimits.leaseMilliseconds, timing.attemptMs);
     if (duration <= timing.finalizeReserveMs) throw new AdmissionRejected('result_unavailable');
     let localEnd = 0;
     const admission = await admitConversationQuestion(store, catalog, clock, conversationId, authorization, body,
-      action === 'recover' ? 'recover' : 'submit', configuredLimits, availability,
+      action, configuredLimits, availability,
       admit => {
         localEnd = clock.now().getTime() + duration;
         return beforeCutoff(clock, timer, localEnd, ({ check }) => admit(check));
@@ -53,11 +84,12 @@ export async function submitConversationQuestion(
     const acquiredAt = lease.until - configuredLimits.leaseMilliseconds;
     const totalEnd = Math.min(localEnd, acquiredAt + duration);
     const workEnd = totalEnd - timing.finalizeReserveMs;
-    // Only a genuinely new direct admission can safely use the initial snapshot
-    // if the post-admission read fails. Existing roots must never borrow later topics.
-    let lastLanguage: string | undefined = admission.status === 'admitted' && !saved && identity.kind === 'direct' && message.submissionIdentity.kind === 'direct' &&
-      message.contextAnchorMessageId === message.messageId
-      ? contextFallbackLanguage({ precedingMessages: state.messages, contextAvailable: true }) : undefined;
+    // Only a freshly admitted direct root can use the preflight prefix if
+    // the post-acquisition read fails. Only cutoff-proven answers participate.
+    let lastLanguage: string | undefined = admission.status === 'admitted' && !saved && identity.kind === 'direct' &&
+        message.submissionIdentity.kind === 'direct' && message.contextAnchorMessageId === message.messageId
+      ? contextFallbackLanguage({ precedingMessages: maskLateAnswers(state.messages, message.rootResultCutoff), contextAvailable: true })
+      : undefined;
     let currentLanguage: string | undefined;
     let contextReset = false;
     let result: ConversationResult;
@@ -68,7 +100,7 @@ export async function submitConversationQuestion(
         const contextState = await store.readAdmissionState(conversationId, tokenHash, new Date(clock.now().getTime() - CONVERSATION_RETENTION_MS).toISOString(), work.check);
         work.check();
         if (!contextState) throw new ConversationUnavailable();
-        const context = resolveConversationContext(contextState, message, limits.maxMessages);
+        const context = resolveConversationContext(contextState, message);
         lastLanguage = contextFallbackLanguage(context);
         work.check();
         const output = await processor.process(message, { ...context, ...work,

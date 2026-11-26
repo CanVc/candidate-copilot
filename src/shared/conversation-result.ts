@@ -1,4 +1,4 @@
-import type { AdmittedMessage, SubmittedScope } from './conversation-admission.ts';
+import type { AdmittedMessage, SubmissionIdentity, SubmittedScope } from './conversation-admission.ts';
 import type { LineRange, RetrievedChunk } from './public-evidence.ts';
 import { exactObject, fullRevision, publicString, sourcePath, stringSet, jcs, validUnicode } from './public-catalog.ts';
 
@@ -60,6 +60,7 @@ export interface ConversationResult {
   requestId: string;
   messageId: string;
   answerId: string;
+  retryOfRequestId?: string;
   status: AnswerStatus;
   language: string;
   submittedScope: SubmittedScope;
@@ -97,7 +98,14 @@ export function resultLanguage(value: unknown): string {
 export function factualResult(result: ConversationResult): boolean {
   return result.blocks.some((block) => block.kind === 'paragraph' || block.kind === 'summary') || result.sourceExcerpts.length > 0;
 }
-export function controlledFailure(message: Pick<AdmittedMessage, 'messageId' | 'requestId' | 'submittedScope'>, code: ResultFailureCode, language?: string, previousLanguage?: string): ConversationResult {
+export function retryProvenance(identity: SubmissionIdentity): { retryOfRequestId?: string } {
+  return identity.kind === 'retry' ? { retryOfRequestId: identity.retryOfRequestId } : {};
+}
+export function isRetryableFailure(result: Pick<ConversationResult, 'status' | 'error'> | undefined): boolean {
+  return result?.status === 'failed' && result.error?.retryable === true &&
+    result.error.retryMode === 'new_request' && (result.error.code === 'processing_unavailable' || result.error.code === 'invalid_result');
+}
+export function controlledFailure(message: Pick<ConversationResult, 'messageId' | 'requestId' | 'submittedScope' | 'retryOfRequestId'> & Partial<Pick<AdmittedMessage, 'submissionIdentity'>>, code: ResultFailureCode, language?: string, previousLanguage?: string): ConversationResult {
   if (!validFailureCode(code)) throw new Error('Invalid failure code');
   const supported = (value: string | undefined): 'en' | 'fr' | undefined => {
     try { const base = resultLanguage(value).split('-')[0]; return base === 'en' || base === 'fr' ? base : undefined; }
@@ -107,6 +115,8 @@ export function controlledFailure(message: Pick<AdmittedMessage, 'messageId' | '
   const description = failureText[code][actualLanguage];
   const retryable = code !== 'scope_unavailable';
   return { requestId: message.requestId, messageId: message.messageId, answerId: crypto.randomUUID(),
+    ...(message.submissionIdentity ? retryProvenance(message.submissionIdentity) :
+      message.retryOfRequestId === undefined ? {} : { retryOfRequestId: message.retryOfRequestId }),
     status: 'failed', language: actualLanguage, submittedScope: message.submittedScope,
     blocks: [{ blockId: crypto.randomUUID(), kind: 'error', text: description, sourceIds: [] }], sourceExcerpts: [],
     error: { code, message: description, retryable, retryMode: retryable ? 'new_request' : 'none' } };
@@ -132,13 +142,14 @@ export function completeResult(message: AdmittedMessage, value: unknown, sources
       sourceRevision: chunk.sourceRevision, excerpt: chunk.text, location: chunk.location };
   });
   const result: ConversationResult = { requestId: message.requestId, messageId: message.messageId, answerId: crypto.randomUUID(),
-    status: draft.status as AnswerStatus, language: resultLanguage(draft.language), submittedScope: message.submittedScope, blocks, sourceExcerpts };
+    ...retryProvenance(message.submissionIdentity), status: draft.status as AnswerStatus, language: resultLanguage(draft.language), submittedScope: message.submittedScope, blocks, sourceExcerpts };
   validateConversationResult(result);
   return result;
 }
 // Mechanical checks only: not entailment, factuality, actual language or privacy certification.
 export function validateConversationResult(value: ConversationResult): void {
-  exactObject(value, ['requestId', 'messageId', 'answerId', 'status', 'language', 'submittedScope', 'blocks', 'sourceExcerpts', ...(value.error ? ['error'] : [])]);
+  exactObject(value, ['requestId', 'messageId', 'answerId', 'status', 'language', 'submittedScope', 'blocks', 'sourceExcerpts', ...(Object.hasOwn(value, 'retryOfRequestId') ? ['retryOfRequestId'] : []), ...(value.error ? ['error'] : [])]);
+  if (Object.hasOwn(value, 'retryOfRequestId') && publicString(value.retryOfRequestId) === value.requestId) throw new Error('Invalid retry provenance');
   const scope = value.submittedScope;
   exactObject(scope, ['version', 'mode', 'catalogRevision', 'catalogHash', 'resources', 'eligibleDocumentIds']);
   fullRevision(scope.catalogRevision);

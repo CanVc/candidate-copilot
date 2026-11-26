@@ -8,6 +8,8 @@ route: 'dispatch'
 review_loop_iteration: 0
 ---
 
+> **Revised on 2026-11-26 by the owner.** The browser-side read-then-POST decision, the conditional `X-Submission-Action: submit` and the abandonment confirmation described below are replaced: ↻ now sends one POST with `X-Submission-Action: obtain`, and the server decides (replay, in progress, recovery, admission, or closure of a refused never-admitted request). The intent below is unchanged. See `spec-2-19-retry-a-recorded-technical-failure-in-its-original-context.md` (Owner decisions), `epics.md` Story 2.18 and Runtime Contracts « Unknown POST outcome ».
+
 <frozen-after-approval reason="human-owned intent">
 
 ## Intent

@@ -11,7 +11,7 @@ import { EligibleEvidenceContinuation } from '../../src/application/generate-ans
 import { ModelAwareIntentPreparation, ProfessionalIntentProcessor } from '../../src/application/professional-intent-processor.ts';
 import { DEFAULT_MODEL_CONTEXT_BUDGET } from '../../src/shared/model-context-budget.ts';
 import { describe, expect, it, vi } from 'vitest';
-import { completeResult, controlledFailure, validateConversationResult, type ResultDraft, type LoadedSource, type SourceExcerpt } from '../../src/shared/conversation-result.ts';
+import { completeResult, controlledFailure, validateConversationResult, type ResultDraft, type ConversationResult, type LoadedSource, type SourceExcerpt } from '../../src/shared/conversation-result.ts';
 import { AdmissionRejected, type AdmissionState, type AdmittedMessage } from '../../src/shared/conversation-admission.ts';
 import { CONTEXT_RESTATEMENT } from '../../src/shared/professional-intent.ts';
 import { submitConversationQuestion } from '../../src/application/conversation-results.ts';
@@ -39,22 +39,24 @@ const publication: PublicPublication = { catalogRevision: revision, catalogHash:
 async function fixture() {
   const state: AdmissionState = { messages: [], lease: null };
   const clock = { now: () => new Date('2026-01-01T00:00:00.000Z') };
+  const resultHighWater = () => Math.max(0, ...state.messages.map(m => m.resultSequence ?? 0));
   const tokenHash = await hashSessionToken(token);
   const catalog = { readSnapshot: vi.fn(async (): Promise<PublicPublication | null> => structuredClone(publication)) };
   const store: ConversationStore = {
     create: vi.fn(), cleanupCreationLimits: vi.fn(), dailyCreationKey: vi.fn(),
     findAuthenticated: vi.fn(async (conversationId, hash) => conversationId === id && hash === tokenHash ? { conversationId: id } : null),
     readAdmissionState: vi.fn(async () => structuredClone(state)),
+    close: vi.fn(),
     admit: vi.fn(async (command) => {
       const admitted = { ...structuredClone(message), submissionIdentity: command.identity,
-        question: command.identity.kind === 'direct' ? command.identity.question : message.question, messageId: command.messageId, contextAnchorMessageId: command.messageId, requestId: command.requestId };
+        rootResultCutoff: resultHighWater(), question: command.identity.kind === 'direct' ? command.identity.question : message.question, messageId: command.messageId, contextAnchorMessageId: command.messageId, requestId: command.requestId };
       state.messages.push(admitted); state.lease = { attemptId: command.attemptId, requestId: command.requestId, until: clock.now().getTime() + command.limits.leaseMilliseconds };
       return { status: 'admitted' as const, message: admitted, lease: state.lease };
     }),
     finalize: vi.fn(async (command) => {
       validateConversationResult(command.result);
       const saved = state.messages.find((m) => m.requestId === command.requestId)!;
-      saved.result = structuredClone(command.result); state.lease = null;
+      saved.resultSequence = resultHighWater() + 1; saved.result = structuredClone(command.result); state.lease = null;
       return structuredClone(command.result);
     }),
   };
@@ -266,7 +268,7 @@ describe('conversation-results portable service', () => {
   });
   it('reads post-admission context before the immutable anchor and uses its language, never later turns', async () => {
     const f = await fixture(), admit = vi.mocked(f.store.admit).getMockImplementation()!;
-    const prior: AdmittedMessage = { ...structuredClone(message), messageId: 'prior', requestId: 'prior' };
+    const prior: AdmittedMessage = { ...structuredClone(message), messageId: 'prior', requestId: 'prior', resultSequence: 0 };
     prior.result = controlledFailure(prior, 'processing_unavailable', 'en');
     const later: AdmittedMessage = { ...structuredClone(message), messageId: 'later', requestId: 'later' };
     later.result = controlledFailure(later, 'processing_unavailable', 'fr');
@@ -307,7 +309,7 @@ describe('conversation-results portable service', () => {
   });
   it('retains authenticated initial English fallback only for a new direct admission when reread throws', async () => {
     const f = await fixture();
-    const prior = { ...structuredClone(message), messageId: 'prior', requestId: 'prior' };
+    const prior = { ...structuredClone(message), messageId: 'prior', requestId: 'prior', resultSequence: 0 };
     prior.result = controlledFailure(prior, 'processing_unavailable', 'en'); f.state.messages.push(prior);
     const read = vi.mocked(f.store.readAdmissionState).getMockImplementation()!;
     vi.mocked(f.store.readAdmissionState).mockImplementation(async (...args) => {
@@ -320,7 +322,7 @@ describe('conversation-results portable service', () => {
   });
   it.each(['recovered', 'missing-root'] as const)('does not borrow initial later English context for %s admission fixtures', async (kind) => {
     // Synthetic internal outcomes only; HTTP retry/recovery remains unsupported.
-    const f = await fixture(), prior = { ...structuredClone(message), messageId: 'later-topic', requestId: 'later-topic' };
+    const f = await fixture(), prior = { ...structuredClone(message), messageId: 'later-topic', requestId: 'later-topic', resultSequence: 0 };
     prior.result = controlledFailure(prior, 'processing_unavailable', 'en'); f.state.messages.push(prior);
     const admit = vi.mocked(f.store.admit).getMockImplementation()!;
     vi.mocked(f.store.admit).mockImplementation(async (command) => {
@@ -345,7 +347,7 @@ describe('conversation-results portable service', () => {
   });
   it('uses validated processor language, not invalid draft language, for canonical validation failure', async () => {
     const f = await fixture();
-    const previous = { ...structuredClone(message), messageId: 'prior', requestId: 'prior' };
+    const previous = { ...structuredClone(message), messageId: 'prior', requestId: 'prior', resultSequence: 0 };
     previous.result = controlledFailure(previous, 'processing_unavailable', 'fr');
     f.state.messages.push(previous);
     f.processor.process.mockResolvedValue({ draft: { language: 'fr', blocks: 'invalid' }, sources: [], language: 'en-US' });
@@ -364,7 +366,7 @@ describe('conversation-results portable service', () => {
   });
   it('forwards previous language for atomic factual-withdrawal conversion', async () => {
     const f = await fixture();
-    f.state.messages.push({ ...message, requestId: 'prior', result: completeResult(message, draft, [source]) });
+    f.state.messages.push({ ...message, requestId: 'prior', resultSequence: 0, result: completeResult(message, draft, [source]) });
     f.processor.process.mockResolvedValue({ draft: { ...draft, language: 'de' }, sources: [source] });
     await submitConversationQuestion(f.store, f.catalog, f.clock, f.processor, id, `Bearer ${token}`, body, { maxMessages: 2 });
     expect(f.store.finalize).toHaveBeenCalledWith(expect.objectContaining({ previousLanguage: 'en', result: expect.objectContaining({ language: 'de' }) }), expect.any(Function));
@@ -397,14 +399,14 @@ describe('conversation-results portable service', () => {
     expect(f.processor.process).toHaveBeenCalledOnce(); expect(f.state.messages).toHaveLength(1);
   });
   it('uses supported last saved language for a failure before processing supplies language', async () => {
-    const f = await fixture(); const prior = { ...message, requestId: 'prior', result: completeResult(message, draft, [source]) };
+    const f = await fixture(); const prior = { ...message, requestId: 'prior', resultSequence: 0, result: completeResult(message, draft, [source]) };
     f.state.messages.push(prior); f.processor.process.mockRejectedValue(new Error('unavailable'));
     const result = await submitConversationQuestion(f.store, f.catalog, f.clock, f.processor, id, `Bearer ${token}`, body, { maxMessages: 2 });
     expect(result.language).toBe('en'); expect(result.error?.message).toBe('Processing is currently unavailable.');
   });
   it.each(['de', 'EN-gb', 'fr-CA', 'invalid_tag'])('selects supported current then previous failure language (%s)', async (language) => {
     const f = await fixture();
-    f.state.messages.push({ ...message, requestId: 'prior', result: completeResult(message, draft, [source]) });
+    f.state.messages.push({ ...message, requestId: 'prior', resultSequence: 0, result: completeResult(message, draft, [source]) });
     f.processor.process.mockResolvedValue({ failure: 'processing_unavailable', language });
     const result = await submitConversationQuestion(f.store, f.catalog, f.clock, f.processor, id, `Bearer ${token}`, body, { maxMessages: 2 });
     expect(result.language).toBe(language === 'fr-CA' ? 'fr' : 'en');
@@ -480,7 +482,7 @@ describe('acquisition-to-confirmation deadlines', () => {
     expect(saved.error?.code).toBe('processing_unavailable'); expect(script).not.toHaveBeenCalled(); expect(continuation.continue).not.toHaveBeenCalled();
   });
   it('retains validated direct English classification for timeout after classification despite French history', async () => {
-    const f = await bounded(), prior = { ...message, messageId: 'prior', requestId: 'prior' };
+    const f = await bounded(), prior = { ...message, messageId: 'prior', requestId: 'prior', resultSequence: 0 };
     f.state.messages.push({ ...prior, result: controlledFailure(prior, 'processing_unavailable', 'fr') });
     const provider = new ScriptedLLMProvider(() => ({ decision: 'clarify', reasonCode: 'material_ambiguity', responseLanguage: 'en', clarificationQuestion: 'Which project?' }));
     const professional = new ProfessionalIntentProcessor(provider, new ModelAwareIntentPreparation(f.catalog, provider), { continue: vi.fn() });
@@ -600,7 +602,7 @@ describe('offline provider with authenticated admission and finalization', () =>
     const response = (value: object) => ({ response: format === 'text' ? JSON.stringify(value) : value });
     const f = await pipeline();
     f.catalog.readSnapshot.mockResolvedValue({ ...publication, documents: [{ documentId: 'doc', sourceTitle: 'Public topic', sourceRevision: revision, sourcePath: 'content/public/doc.md', metadata: { document_id: 'doc', visibility: 'public', title: 'Public topic', aliases: ['Public alias'], created_at: message.createdAt, modified_at: message.createdAt, reviewed_at: message.createdAt, reviewed_by: 'EXCLUDED_REVIEWER' } }] });
-    const prior = { ...structuredClone(message), question: 'A fictional prior question', requestId: 'APP_PRIOR_ID' };
+    const prior = { ...structuredClone(message), question: 'A fictional prior question', requestId: 'APP_PRIOR_ID', resultSequence: 0 };
     const result = completeResult(prior, draft, [source]);
     result.sourceExcerpts[0]!.excerpt = 'PRIVATE_SOURCE_FIXTURE_NOT_FOR_PROMPT';
     f.state.messages.push({ ...prior, result });
@@ -681,4 +683,28 @@ describe('offline provider with authenticated admission and finalization', () =>
     await expect(f.submit()).rejects.toMatchObject({ code: 'request_in_progress' }); expect(f.run).toHaveBeenCalledOnce();
     expect(f.state.messages).toHaveLength(1); expect(f.state.messages[0]?.result).toBeUndefined(); expect(f.store.finalize).toHaveBeenCalledOnce();
   });
+});
+
+
+it('projects retry provenance on a recorded failure and saved GET / same-ID replay without processing at cap', async () => {
+  const f = await fixture();
+  const origin = structuredClone(message);
+  origin.result = controlledFailure(origin, 'processing_unavailable');
+  f.state.messages.push(origin);
+  const input = { requestId: 'retry', retryOfRequestId: origin.requestId };
+  vi.mocked(f.store.admit).mockImplementationOnce(async command => {
+    const retry = { ...message, requestId: command.requestId, messageId: command.messageId, submissionIdentity: command.identity };
+    f.state.messages.push(retry);
+    return { status: 'admitted', message: retry, lease: { requestId: input.requestId, attemptId: command.attemptId, until: f.clock.now().getTime() + command.limits.leaseMilliseconds } };
+  });
+  f.processor.process.mockResolvedValue({ failure: 'processing_unavailable' });
+  const result = await submitConversationQuestion(f.store, f.catalog, f.clock, f.processor, id, `Bearer ${token}`, input, { maxMessages: 2 });
+  expect(result).toMatchObject({ ...input, status: 'failed', error: { retryable: true } });
+  expect(f.processor.process).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ precedingMessages: [], contextAvailable: true }));
+  const view = await readConversation(f.store, f.clock, id, `Bearer ${token}`, f.catalog, { maxMessages: 2, maxQuestionCharacters: 1000, leaseMilliseconds: 40_000 });
+  expect(view.transcript[0]).not.toHaveProperty('retryOfRequestId');
+  expect(view.transcript[1]).toMatchObject({ ...input, result });
+  expect(await submitConversationQuestion(f.store, f.catalog, f.clock, undefined, id, `Bearer ${token}`, input, { maxMessages: 2 })).toEqual(result);
+  expect(f.store.admit).toHaveBeenCalledOnce();
+  for (const invalid of [undefined, input.requestId, '', 42]) expect(() => validateConversationResult({ ...result, retryOfRequestId: invalid } as ConversationResult)).toThrow();
 });

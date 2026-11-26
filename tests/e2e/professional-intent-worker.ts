@@ -15,6 +15,40 @@ import { validateConversationResult } from '../../src/shared/conversation-result
 import { intentBounds } from '../../src/shared/professional-intent.ts';
 import type { IntentContinuation } from '../../src/shared/professional-intent.ts';
 
+async function withdrawUncited(target: D1Database) {
+  // Fixture withdrawal is a coherent atomic publication, not corruption.
+  const before = await new D1ResourceCatalog(target).readSnapshot();
+  if (!before || before.catalog.resources.length || before.chunks.some((chunk) => chunk.documentId === 'uncited')) throw new Error('Invalid withdrawal fixture');
+  const next = normalizeCatalog({ ...before.catalog, documents: before.catalog.documents.filter((doc) => doc.documentId !== 'uncited') });
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(jcs(next)));
+  const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  await target.batch([
+    target.prepare("DELETE FROM public_resource_documents WHERE document_id = 'uncited'"),
+    target.prepare("DELETE FROM public_documents WHERE document_id = 'uncited'"),
+    target.prepare('UPDATE active_publication SET catalog_hash = ? WHERE id = 1').bind(hash),
+  ]);
+  const after = await new D1ResourceCatalog(target).readProcessingSnapshot();
+  if (after.kind !== 'available' || after.publication.catalogHash !== hash || after.publication.documents.some((doc) => doc.documentId === 'uncited')) throw new Error('Incoherent withdrawal fixture');
+}
+
+async function replaceWithAddition(target: D1Database, corruptIndex: boolean) {
+  const before = await new D1ResourceCatalog(target).readSnapshot();
+  const template = before?.documents.find(document => document.documentId === 'uncited');
+  if (!before || !template) throw new Error('Invalid replacement fixture');
+  const documentId = 'new-zero-chunk', sourcePath = 'content/public/new-zero-chunk.md' as const;
+  const next = normalizeCatalog({ ...before.catalog, documents: [...before.catalog.documents, { documentId, sourcePath }] });
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(jcs(next)));
+  const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+  await target.batch([
+    target.prepare('INSERT INTO public_documents VALUES (?, ?, ?, 0)').bind(documentId, sourcePath,
+      JSON.stringify({ ...template, documentId, sourcePath, metadata: { ...template.metadata, document_id: documentId } })),
+    target.prepare('UPDATE active_publication SET catalog_hash = ? WHERE id = 1').bind(hash),
+    ...(corruptIndex ? [target.prepare('DELETE FROM public_chunks_fts')] : []),
+  ]);
+  const after = await new D1ResourceCatalog(target).readSnapshot();
+  if (corruptIndex ? after !== null : after?.catalogHash !== hash) throw new Error('Unexpected replacement validity');
+}
+
 export function createIntentFixture(maxMessages = 5, contextBudgets = false) {
 // Disposable controls only; no fixture route/header exists in the public Worker.
 const prepared = new Map<string, AtomicFinalization>();
@@ -36,21 +70,7 @@ return {
           readOnce = true;
           if (fault === 'dependency') return target.batch([...statements, target.prepare('SELECT * FROM nonexistent_intent_fixture_table')]);
           if (fault === 'publication') await target.prepare('DELETE FROM active_publication').run();
-          if (fault === 'member') {
-            // Fixture withdrawal is a coherent atomic publication, not corruption.
-            const before = await new D1ResourceCatalog(target).readSnapshot();
-            if (!before || before.catalog.resources.length || before.chunks.some((chunk) => chunk.documentId === 'uncited')) throw new Error('Invalid withdrawal fixture');
-            const next = normalizeCatalog({ ...before.catalog, documents: before.catalog.documents.filter((doc) => doc.documentId !== 'uncited') });
-            const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(jcs(next)));
-            const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
-            await target.batch([
-              target.prepare("DELETE FROM public_resource_documents WHERE document_id = 'uncited'"),
-              target.prepare("DELETE FROM public_documents WHERE document_id = 'uncited'"),
-              target.prepare('UPDATE active_publication SET catalog_hash = ? WHERE id = 1').bind(hash),
-            ]);
-            const after = await new D1ResourceCatalog(target).readProcessingSnapshot();
-            if (after.kind !== 'available' || after.publication.catalogHash !== hash || after.publication.documents.some((doc) => doc.documentId === 'uncited')) throw new Error('Incoherent withdrawal fixture');
-          }
+          if (fault === 'member') await withdrawUncited(target);
         }
         return target.batch(statements);
       };
@@ -63,7 +83,11 @@ return {
       budget: { output: Number(request.headers.get('X-Fixture-Output') ?? 2000), components: { ...DEFAULT_MODEL_CONTEXT_BUDGET.components,
         history: Number(request.headers.get('X-Fixture-History') ?? 3000) } },
     } : {});
-    const processor = () => { const provider = new ScriptedLLMProvider(async (prompt) => {
+    const processor = () => {
+      if (contextBudgets && request.headers.has('X-Fixture-Recorded-Failure')) return {
+        async process() { return { failure: 'processing_unavailable' as const, language }; },
+      };
+      const provider = new ScriptedLLMProvider(async (prompt) => {
       prompts.push(prompt);
       if (branch === 'forged-reset') return { decision: 'clarify', reasonCode: 'missing_context', responseLanguage: language, clarificationQuestion: 'Which project?', contextReset: true };
       if (branch === 'throw') throw new Error('RAW_PROVIDER_SECRET');
@@ -105,6 +129,34 @@ return {
       validateConversationResult(command.result);
       try { return Response.json(await store.finalize(command)); }
       catch { return Response.json({ error: 'result_unavailable' }); }
+    }
+    const admissionRace = request.headers.get('X-Fixture-Admission-Race');
+    if (contextBudgets && admissionRace) {
+      // Interpose only on the atomic D1 write batch, after service preflight.
+      const db = new Proxy(env.DB, { get(target, property) {
+        if (property === 'batch') return async (statements: D1PreparedStatement[]) => {
+          if (statements.some(statement => mutationStatements.has(statement))) {
+            if (admissionRace === 'withdrawal') await withdrawUncited(target);
+            else if (admissionRace === 'unchanged-pointer-invalid-index') await target.prepare('DELETE FROM public_chunks_fts').run();
+            else await replaceWithAddition(target, admissionRace === 'invalid-index');
+          }
+          return target.batch(statements);
+        };
+        if (property === 'prepare') return (sql: string) => {
+          const statement = target.prepare(sql);
+          if (!sql.includes('INSERT INTO conversation_processing_leases')) return statement;
+          return new Proxy(statement, { get(inner, key) {
+            if (key === 'bind') return (...args: unknown[]) => {
+              const bound = inner.bind(...args); mutationStatements.add(bound); return bound;
+            };
+            return Reflect.get(inner, key);
+          } });
+        };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      } });
+      const mutationStatements = new WeakSet<D1PreparedStatement>();
+      return createWorker(clock, () => '127.0.0.1', { limits: { maxMessages }, processor }).fetch(request, { ...env, DB: db }, context);
     }
     return createWorker(clock, () => '127.0.0.1', { limits: { maxMessages },
       ...(request.headers.has('X-Fixture-Disabled') ? {} : { processor }) }).fetch(request, env, context);

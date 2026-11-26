@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { contextFallbackLanguage, resolveConversationContext, selectConversationExchanges } from '../../src/application/conversation-context.ts';
+import { contextFallbackLanguage, resolveConversationContext, resolveRetryOrigin, selectConversationExchanges } from '../../src/application/conversation-context.ts';
 import { prepareProfessionalIntent, professionalIntentInput } from '../../src/application/classify-professional-intent.ts';
 import { ModelAwareIntentPreparation, ProfessionalIntentProcessor, type ProfessionalIntentContinuation } from '../../src/application/professional-intent-processor.ts';
 import { deterministicReceiver } from '../../src/adapters/llm/deterministic-accounting.ts';
@@ -294,15 +294,15 @@ describe('conversation-context whole exchanges and indispensable clarification c
   });
 });
 
-describe('conversation-context authenticated root resolver (synthetic future retry fixtures only)', () => {
+describe('conversation-context authenticated retry root resolver', () => {
   function lineage() {
-    const before = exchange('before', 'refused');
-    const root = message('root', 'What about that project?'); root.result = controlledFailure(root, 'processing_unavailable', 'en');
+    const before = { ...exchange('before', 'refused'), resultSequence: 2 };
+    const root = { ...message('root', 'What about that project?'), rootResultCutoff: 2 }; root.result = controlledFailure(root, 'processing_unavailable', 'en');
     const later = exchange('later', 'refused', 'Unrelated later topic'); later.result!.language = 'fr';
-    const retry: AdmittedMessage = { ...message('retry', root.question), contextAnchorMessageId: root.messageId,
+    const retry: AdmittedMessage = { ...message('retry', root.question), rootResultCutoff: 2, contextAnchorMessageId: root.messageId,
       submissionIdentity: { kind: 'retry' as const, retryOfRequestId: root.requestId } };
-    retry.result = controlledFailure(retry, 'processing_unavailable', 'en');
-    const current = { ...message('current', root.question), contextAnchorMessageId: root.messageId,
+    retry.result = controlledFailure({ ...retry, retryOfRequestId: root.requestId }, 'processing_unavailable', 'en');
+    const current = { ...message('current', root.question), rootResultCutoff: 2, contextAnchorMessageId: root.messageId,
       submissionIdentity: { kind: 'retry' as const, retryOfRequestId: retry.requestId } };
     const state: AdmissionState = { messages: [before, root, later, retry, current], lease: null };
     return { state, root, retry, current, before };
@@ -313,7 +313,7 @@ describe('conversation-context authenticated root resolver (synthetic future ret
     expect(resolveConversationContext(state, current)).toEqual(context([before]));
     expect(contextFallbackLanguage(resolveConversationContext(state, current))).toBe('en');
   });
-  it.each(['missing', 'forward', 'cycle', 'foreign', 'nonretryable', 'nonfailed', 'mismatched-root', 'question', 'scope', 'duplicate-message', 'duplicate-request', 'identity', 'bound'])('unavailable %s cannot use later topic/language', (kind) => {
+  it.each(['missing', 'forward', 'cycle', 'foreign', 'nonretryable', 'nonfailed', 'mismatched-root', 'question', 'scope', 'duplicate-message', 'duplicate-request', 'identity', 'cutoff'])('unavailable %s cannot use later topic/language', (kind) => {
     const { state, root, retry, current } = lineage();
     if (kind === 'missing' || kind === 'foreign') current.submissionIdentity = { kind: 'retry', retryOfRequestId: 'not-in-authenticated-state' };
     if (kind === 'forward' || kind === 'cycle') retry.submissionIdentity = { kind: 'retry', retryOfRequestId: current.requestId };
@@ -325,7 +325,39 @@ describe('conversation-context authenticated root resolver (synthetic future ret
     if (kind === 'duplicate-message') state.messages.push({ ...message('duplicate'), messageId: root.messageId });
     if (kind === 'duplicate-request') state.messages.push({ ...message('duplicate'), requestId: root.requestId });
     if (kind === 'identity') root.submissionIdentity = { ...message('other').submissionIdentity };
-    expect(resolveConversationContext(state, current, kind === 'bound' ? 2 : 20)).toEqual({ contextAvailable: false, precedingMessages: [] });
+    if (kind === 'cutoff') current.rootResultCutoff++;
+    expect(resolveConversationContext(state, current)).toEqual({ contextAvailable: false, precedingMessages: [] });
+  });
+  it('masks late earlier answers, their resets and their languages; legacy roots fail closed', async () => {
+    const { state, root, current, before } = lineage();
+    before.resultSequence = 3;
+    before.contextReset = true;
+    for (const node of [root, current]) {
+      const resolved = resolveConversationContext(state, node);
+      expect(resolved.precedingMessages).toMatchObject([{ requestId: before.requestId }]);
+      expect(resolved.precedingMessages[0]).not.toHaveProperty('result');
+      expect(resolved.precedingMessages[0]).not.toHaveProperty('contextReset');
+      expect(contextFallbackLanguage(resolved)).toBe('fr');
+      expect(selectConversationExchanges(resolved, 1000, () => true)).toBeNull();
+    }
+    before.resultSequence = 0;
+    const legacy: AdmittedMessage = { ...message('old') };
+    expect(selectConversationExchanges(resolveConversationContext({ messages: [before, legacy], lease: null }, legacy), 1000, () => true)).toBeNull();
+  });
+  it('caps lineage at twenty turns regardless of conversation capacity', () => {
+    const root: AdmittedMessage = { ...message('root', 'Original question'), rootResultCutoff: 0 };
+    root.result = controlledFailure(root, 'processing_unavailable');
+    const state: AdmissionState = { messages: [root], lease: null };
+    for (let i = 1; i < 20; i++) {
+      const prior = state.messages.at(-1)!;
+      const next = { ...message(`retry-${i}`, root.question), rootResultCutoff: 0, contextAnchorMessageId: root.messageId,
+        submissionIdentity: { kind: 'retry' as const, retryOfRequestId: prior.requestId } };
+      expect(resolveRetryOrigin(state, next.requestId, prior.requestId)).toBe(prior);
+      const saved = { ...next, result: controlledFailure(next, 'processing_unavailable') };
+      state.messages.push(saved);
+      expect(resolveConversationContext(state, saved)).toEqual(context([]));
+    }
+    expect(resolveRetryOrigin(state, 'beyond', state.messages.at(-1)!.requestId)).toBeUndefined();
   });
   it('rejects a caller object differing from canonical current identity', () => {
     const { state, current } = lineage();

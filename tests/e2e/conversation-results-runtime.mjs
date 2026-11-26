@@ -109,13 +109,17 @@ try {
   assert.equal((await db.prepare('SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1').first()).name, '0006_conversation_results.sql');
   renameSync(join(root, 'pending-conversation-context.sql'), join(root, 'migrations/0007_conversation_context_reset.sql'));
   await one.applyD1Migrations('DB');
+  renameSync(join(root, 'pending-conversation-retries.sql'), join(root, 'migrations/0008_conversation_retries.sql'));
+  await one.applyD1Migrations('DB');
+  renameSync(join(root, 'pending-conversation-closures.sql'), join(root, 'migrations/0009_conversation_closed_requests.sql'));
+  await one.applyD1Migrations('DB');
   assert.deepEqual(await prepare(upgrade, upgradeInput, 'upgrade', { path: 'prepare-existing' }), { prepared: true });
   const beforeExpiredUpgrade = await snapshot();
   assert.deepEqual(await finalize('upgrade', 40_000), { error: 'result_unavailable' });
   assert.equal(await snapshot(), beforeExpiredUpgrade);
   const upgradedResult = await finalize('upgrade');
   assert.equal(upgradedResult.status, 'answered'); assert.equal(upgradedResult.messageId, upgradeMessageId);
-  assert.deepEqual(await messages(upgrade), beforeUpgrade[1]); assert.equal(await lease(upgrade), null);
+  assert.deepEqual(await messages(upgrade), beforeUpgrade[1].map(row => ({ ...row, root_result_cutoff: null }))); assert.equal(await lease(upgrade), null);
   assert.deepEqual((await read(upgrade)).body.transcript[0].result, upgradedResult);
   assert.deepEqual((await send(upgrade, upgradeInput)).body, upgradedResult);
   console.log('PASS: populated 0005-to-0006 upgrade preserves admitted rows and guarded completion');
@@ -136,7 +140,7 @@ try {
   assert.deepEqual((await read(idle)).body.admission, { available: true });
   assertGuidance(await send(idle, { ...body(), question: '' }), 'invalid_request', /Vérifiez le format.*longueur/);
   assertGuidance(await send(idle, { ...body(), selection: { ...body().selection, resourceIds: ['project'] } }), 'invalid_scope', /Vérifiez la sélection.*périmètre public global/);
-  assertGuidance(await send(idle, { requestId: 'retry', retryOfRequestId: 'missing' }), 'invalid_retry', /relance.*pas disponible.*question d’origine/);
+  assertGuidance(await send(idle, { requestId: 'retry', retryOfRequestId: 'missing' }), 'invalid_retry', /Ce réessai n’est pas disponible/);
   const stale = await send(idle, body('stale', 'Synthetic', B));
   assertGuidance(stale, 'catalog_stale', /Actualisez le catalogue.*envoyez explicitement/);
   assert.equal(stale.status, 409); assert.equal(stale.body.error.code, 'catalog_stale');
