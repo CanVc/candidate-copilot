@@ -1,4 +1,17 @@
 [workflow]
+# Team review policy (2026-11-26). Stories 2.18 and 2.19 did not converge:
+# every bad_spec finding reverted and re-derived the code, and each new
+# candidate brought new timing bugs. These facts refine step-04 routing.
+persistent_facts = [
+  "file:AGENTS.md",
+  """Project review policy, decided by the owner on 2026-11-26. It refines the step-04 triage routing and takes precedence over the default routing text where they differ:
+1. Only a verified `high` finding may trigger a loopback. `high` means a wrong user-visible result, data lost or sent by mistake, or an interface left with no way forward, reachable in the default local configuration. A `medium` or `low` finding that would otherwise route to `intent_gap` or `bad_spec` routes to `defer`, with its evidence. Trivial `patch` findings are still applied.
+2. Never revert the candidate and never re-derive it from scratch unless the owner approves. For a blocking `bad_spec`, amend the non-frozen spec sections and the Spec Change Log as step-04 describes, then send the fix to the same step-03 implementation subagent with the patch message. For a blocking `intent_gap`, keep the candidate and ask the owner.
+3. When several blocking findings share one root (for example several timings of the same race), fix the root with one rule and add a test that checks that rule across those timings, rather than one fix per timing.
+4. The review loop cap is final: when it is exceeded, HALT and escalate as the step describes. No further implementation or review round outside this workflow without a new plan approved by the owner.
+5. Questions to the owner use product language: a concrete scenario of what the visitor sees, at most two options and a recommendation, with no internal state names or identifiers.""",
+]
+
 on_complete = """
 End with a practical verification handoff in the communication language.
 Adapt its length to the story, using these sections:
