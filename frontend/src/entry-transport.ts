@@ -107,7 +107,7 @@ function idleAuthority(admission: Record<string, unknown>, count: number): Block
 export type ConversationRead = { kind: 'access' } | { kind: 'unavailable' } | ({ kind: 'view' } & View);
 // The single conversation read: one bounded, side-effect-free GET. The caller
 // merges it into its state (mergeRead); a read never authorizes a POST by itself.
-export async function readConversation(access: CreatedConversation, signal: AbortSignal, { fresh = false } = {}): Promise<ConversationRead> {
+export async function readConversation(access: CreatedConversation, signal: AbortSignal): Promise<ConversationRead> {
   const unavailable = { kind: 'unavailable' } as const;
   try {
     const { status, body } = await json(`${path}/${access.conversationId}`, { headers: auth(access) }, signal);
@@ -115,7 +115,6 @@ export async function readConversation(access: CreatedConversation, signal: Abor
     if (status !== 200 || !object(body) || !exact(body, ['conversationId', 'transcript', 'admission', 'processing']) ||
         body.conversationId !== access.conversationId || !Array.isArray(body.transcript) || !object(body.processing) || !object(body.admission)) return unavailable;
     const { processing, admission, transcript } = body;
-    if (fresh && (transcript.length !== 0 || processing.status !== 'idle')) return unavailable;
     const rows = transcript.map(transcriptRow);
     const active = rows.filter(row => row.status === 'in_progress');
     const idle = processing.status === 'idle' && exact(processing, ['status']);
@@ -127,10 +126,9 @@ export async function readConversation(access: CreatedConversation, signal: Abor
   } catch { /* No authority to enable another send. */ }
   return unavailable;
 }
-export async function initialScope(access: CreatedConversation, signal: AbortSignal): Promise<CatalogIdentity | Block> {
-  const read = await readConversation(access, signal, { fresh: true });
-  if (read.kind !== 'view') return { kind: read.kind === 'access' ? 'access' : 'unverified' };
-  if (read.authority.kind !== 'ready') return read.authority;
+// The current public catalog identity a new direct question is sent under.
+// An unauthenticated read with no business effect.
+export async function currentCatalog(signal: AbortSignal): Promise<CatalogIdentity | Block> {
   try {
     const health = await json('/api/health', {}, signal);
     if (health.status === 200 && isHealthResponse(health.body)) {

@@ -6,7 +6,7 @@ import type { Clock } from '../ports/Clock.ts';
 import type { ConversationStore } from '../ports/ConversationStore.ts';
 import type { ConversationProcessor } from '../ports/ConversationProcessor.ts';
 import type { ResourceCatalog } from '../ports/ResourceCatalog.ts';
-import { admissionLimits, AdmissionRejected, isClosingReason, normalizeSubmission, sameIdentity, type AdmissionLimits } from '../shared/conversation-admission.ts';
+import { admissionLimits, AdmissionRejected, assertNotClosed, isClosingReason, normalizeSubmission, sameIdentity, type AdmissionLimits } from '../shared/conversation-admission.ts';
 import { completeResult, controlledFailure, type ConversationResult } from '../shared/conversation-result.ts';
 import { ConversationUnavailable } from '../shared/conversation.ts';
 import { admitConversationQuestion } from './conversation-admission.ts';
@@ -59,6 +59,7 @@ async function submitOnce(
     // Replay needs neither live publication nor configured processing, even at cap.
     const state = await store.readAdmissionState(conversationId, tokenHash, new Date(clock.now().getTime() - CONVERSATION_RETENTION_MS).toISOString());
     if (!state) throw new ConversationUnavailable();
+    assertNotClosed(state, requestId);
     const saved = state.messages.find((m) => m.requestId === requestId);
     if (saved && !sameIdentity(saved.submissionIdentity, identity)) throw new AdmissionRejected('request_conflict');
     if (saved?.result) return saved.result;

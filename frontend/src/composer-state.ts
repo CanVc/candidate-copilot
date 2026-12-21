@@ -73,6 +73,10 @@ export function inputProblem({ text, refusedLength }: Pick<ComposerState, 'text'
 }
 export const canSend = (state: ComposerState) => state.authority.kind === 'ready' && !state.pending && !inputProblem(state);
 export const waiting = (state: Pick<ComposerState, 'pending' | 'phase'>) => !!state.pending && state.phase !== 'unknown';
+// Every block that can lift offers « Vérifier à nouveau » (a read, never a send).
+// Only a reached question limit and a lost access are final.
+const liftable: ReadonlyArray<Authority['kind']> = ['busy', 'unverified', 'processor', 'scope', 'stale'];
+export const canVerify = (state: Pick<ComposerState, 'pending' | 'authority'>) => !state.pending && liftable.includes(state.authority.kind);
 export const completedTurns = (rows: readonly TranscriptRow[]): ReceivedTurn[] =>
   rows.flatMap(row => row.result ? [{ question: row.question, ...(row.createdAt !== undefined && { createdAt: row.createdAt }), result: row.result }] : []);
 const matchesRow = (attempt: Attempt, row: TranscriptRow) => row.question === capturedQuestion(attempt) && matchesAttemptResult(attempt, row);
@@ -182,7 +186,10 @@ export function mergeRead(state: ComposerState, view: View, refused?: Refused): 
     const text = state.revision === refused.attempt.revision ? '' : state.text;
     return { ...unverified, text, pending: refused.attempt, phase: 'unknown', rejected: null, lastRejection: null, refusedLength: refused.previousRefusedLength };
   }
-  if (suffix.some(row => row.requestId !== state.pending?.body.requestId)) {
+  const { pending } = state, own = suffix.filter(row => row.requestId === pending?.body.requestId);
+  // A row under this page's pending identifier that is not its request is never installed.
+  if (pending && own.some(row => !matchesRow(pending, row))) return unverified;
+  if (own.length < suffix.length) {
     // Confirm only the validated known prefix.
     return reconcilePending({ ...state, rows: rows.slice(0, known.length), authority: view.authority.kind === 'ready' ? { kind: 'unverified' } : view.authority });
   }

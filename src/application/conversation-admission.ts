@@ -3,7 +3,7 @@ import type { Clock } from '../ports/Clock.ts';
 import type { ConversationStore } from '../ports/ConversationStore.ts';
 import type { ResourceCatalog } from '../ports/ResourceCatalog.ts';
 import { ConversationUnavailable } from '../shared/conversation.ts';
-import { AdmissionRejected, admissionLimits, normalizeSubmission, sameIdentity, type AdmissionLimits, type AdmissionOutcome, type AdmittedMessage } from '../shared/conversation-admission.ts';
+import { AdmissionRejected, admissionLimits, assertNotClosed, normalizeSubmission, sameIdentity, type AdmissionLimits, type AdmissionOutcome, type AdmittedMessage } from '../shared/conversation-admission.ts';
 import { checkFrozenScope, checkNewRetry, checkQuestionLength, checkTurnLimit } from './conversation-admission-policy.ts';
 import { authenticateConversation, CONVERSATION_RETENTION_MS } from './conversations.ts';
 
@@ -25,6 +25,7 @@ export async function admitConversationQuestion(
       const createdAfter = new Date(clock.now().getTime() - CONVERSATION_RETENTION_MS).toISOString();
       const state = await store.readAdmissionState(conversationId, tokenHash, createdAfter);
       if (!state) throw new ConversationUnavailable();
+      assertNotClosed(state, requestId);
       const saved = state.messages.find((message) => message.requestId === requestId);
       if (saved && !sameIdentity(saved.submissionIdentity, identity)) throw new AdmissionRejected('request_conflict');
       if (!saved?.result && state.lease && state.lease.until > clock.now().getTime()) throw new AdmissionRejected(state.lease.requestId === requestId ? 'request_in_progress' : 'conversation_busy');
@@ -53,7 +54,11 @@ export async function admitConversationQuestion(
         checkTurnLimit(state, limits);
       }
     }
-    const snapshot = await catalog.readSnapshot();
+    // A failed or invalid publication read proves nothing: never a refusal that closes.
+    const read = catalog.readProcessingSnapshot ? await catalog.readProcessingSnapshot()
+      : await catalog.readSnapshot().then(publication => publication ? { kind: 'available' as const, publication } : { kind: 'unavailable' as const });
+    if (read.kind === 'dependency_failure') return await rejectAfterLookup(new AdmissionRejected('result_unavailable'));
+    const snapshot = read.kind === 'available' ? read.publication : null;
     const currentCatalog = snapshot && { catalogRevision: snapshot.catalogRevision, catalogHash: snapshot.catalogHash };
     const frozenScope = (saved ?? origin)?.submittedScope;
     let publication;

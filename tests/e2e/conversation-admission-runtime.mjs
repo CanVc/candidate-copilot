@@ -236,7 +236,9 @@ try {
     const pending = send(corruptConversation, body(), { gate: name }); await waiting(name);
     await db.prepare(corrupt).run(); await release(name);
     assert.deepEqual(await pending, { error: 'scope_unavailable' }); assert.equal((await rows(corruptConversation)).length, 0);
-    assert.deepEqual(await send(corruptConversation, body()), { error: 'scope_unavailable' }, 'corrupt pre-read also fails closed');
+    // A corrupt pre-read proves nothing about the request: no admission, no closure, outcome unknown.
+    assert.deepEqual(await send(corruptConversation, body()), { error: 'result_unavailable' }, 'corrupt pre-read never admits');
+    assert.equal((await rows(corruptConversation)).length, 0);
   }
   await activate(A);
   for (const expire of [false, true]) {
@@ -258,7 +260,8 @@ try {
   const noCatalog = await create(); assert.deepEqual(await send(noCatalog, body()), { error: 'scope_unavailable' });
   await activate(A);
   await db.batch(['DELETE FROM public_chunks_fts', 'DELETE FROM public_chunks', 'DELETE FROM public_resource_documents', 'DELETE FROM public_resources', 'DELETE FROM public_documents'].map((sql) => db.prepare(sql)));
-  assert.deepEqual(await send(noCatalog, body()), { error: 'scope_unavailable' }); assert.equal((await rows(noCatalog)).length, 0);
+  // An active pointer without its data is an invalid publication read, not a confirmed absence: never admitted, never closed.
+  assert.deepEqual(await send(noCatalog, body()), { error: 'result_unavailable' }); assert.equal((await rows(noCatalog)).length, 0);
   await activate(A);
   // Recovery races another new owner after the service check, not just before it.
   const recoveryRace = await create(), original = body(); await send(recoveryRace, original);

@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { claim, claimRecovery, claimRetry, completedTurns, editDraft, emptyComposer, mergeRead, observationEnded, resolveRejected, retryBlock, settle, type Attempt, type ComposerState, type DirectAttempt, type ReceivedTurn, type TranscriptRow } from '../../frontend/src/composer-state';
+import { canVerify, claim, claimRecovery, claimRetry, completedTurns, editDraft, emptyComposer, mergeRead, observationEnded, resolveRejected, retryBlock, settle, type Attempt, type ComposerState, type DirectAttempt, type ReceivedTurn, type TranscriptRow } from '../../frontend/src/composer-state';
 import { DEFAULT_ADMISSION_LIMITS, type SubmittedScope } from '../../src/shared/conversation-admission';
 import { completeResult, controlledFailure, validateConversationResult } from '../../src/shared/conversation-result';
 const ready = (text: string): ComposerState => ({ ...emptyComposer(text), authority: { kind: 'ready' } });
@@ -268,6 +268,27 @@ it('a read containing a refused request contradicts its refusal: the fate is unk
   expect(contradicted).toMatchObject({ pending: a, phase: 'unknown', rejected: null, lastRejection: null, refusedLength: null, text: 'Autre', authority: { kind: 'unverified' }, rows: [] });
   // Without the refusal context the same row is foreign evidence.
   expect(mergeRead(refused, view([rowFor(a, 'in_progress')], { kind: 'busy' }))).toEqual({ ...refused, authority: { kind: 'busy' } });
+});
+
+it('a row under the pending identifier that is not its request is never installed', () => {
+  const sent = send(ready('Question')), attempt = sent.pending! as DirectAttempt;
+  const unknown = settle(sent, attempt, { kind: 'unknown' });
+  for (const altered of [{ question: 'Autre' }, { submittedScope: { ...submittedScope, catalogRevision: 'c'.repeat(40) } }, { retryOfRequestId: 'origin' }]) {
+    expect(mergeRead(unknown, view([{ ...rowFor(attempt, 'interrupted'), ...altered }]))).toEqual({ ...unknown, authority: { kind: 'unverified' } });
+  }
+});
+
+it('every block that can lift offers « Vérifier à nouveau »; only a reached limit and a lost access are final', () => {
+  for (const kind of ['busy', 'unverified', 'processor', 'scope', 'stale'] as const) expect(canVerify({ ...ready(''), authority: { kind } })).toBe(true);
+  for (const kind of ['ready', 'checking', 'limit', 'access', 'identityUnavailable'] as const) expect(canVerify({ ...ready(''), authority: { kind } })).toBe(false);
+  expect(canVerify({ ...ready(''), authority: { kind: 'processor', resumeAt: '2026-11-26T00:00:00.000Z' } })).toBe(true);
+  // A pending request has its own way forward (its POST, its observation or ↻).
+  const sent = send(ready('Question'));
+  expect(canVerify({ ...settle(sent, sent.pending!, { kind: 'unknown' }), authority: { kind: 'unverified' } })).toBe(false);
+  // A stale refusal restores the text and offers it; the next read decides whether it can be sent.
+  const stale = settle(sent, sent.pending!, { kind: 'rejected', reason: { kind: 'stale' } });
+  expect(stale).toMatchObject({ pending: null, text: 'Question', authority: { kind: 'stale' } }); expect(canVerify(stale)).toBe(true);
+  expect(mergeRead(stale, view([]))).toMatchObject({ authority: { kind: 'ready' }, text: 'Question' });
 });
 
 it('« Réessayer » claims a retryable failure without touching the draft; its refusal is reported under the origin', () => {

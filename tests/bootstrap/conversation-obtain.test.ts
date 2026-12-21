@@ -25,7 +25,7 @@ async function fixture() {
   const store = {
     create: vi.fn(), cleanupCreationLimits: vi.fn(), dailyCreationKey: vi.fn(),
     findAuthenticated: vi.fn(async (conversationId: string, hashed: string) => conversationId === id && hashed === tokenHash ? { conversationId: id } : null),
-    readAdmissionState: vi.fn(async () => structuredClone(state)),
+    readAdmissionState: vi.fn(async (): Promise<AdmissionState> => ({ ...structuredClone(state), closed: [...closed].map(([requestId, reason]) => ({ requestId, reason })) })),
     admit: vi.fn<ConversationStore['admit']>(async (command) => {
       if (closed.has(command.requestId)) throw new AdmissionRejected('request_closed', undefined, undefined, closed.get(command.requestId));
       const saved = state.messages.find(m => m.requestId === command.requestId);
@@ -104,7 +104,28 @@ describe('« Obtenir la réponse » on one exact envelope', () => {
     // Even once the cause disappears, the same request stays closed: replays answer request_closed.
     await expect(f.call(envelope())).rejects.toMatchObject({ code: 'request_closed', closedReason: reason });
     await expect(f.call(envelope(), 'submit')).rejects.toMatchObject({ code: 'request_closed' });
+    // The late original POST itself, still stale, learns that it is closed before any other check.
+    await expect(f.call(body(), 'submit')).rejects.toMatchObject({ code: 'request_closed', closedReason: reason });
     expect(f.state.messages).toHaveLength(0); expect(f.processor.process).not.toHaveBeenCalled();
+  });
+
+  it('never closes on a failed or invalid publication read: the outcome stays unknown and ↻ can be used again', async () => {
+    const f = await fixture();
+    const failing = { readSnapshot: vi.fn(), readProcessingSnapshot: vi.fn(async () => ({ kind: 'dependency_failure' as const })) };
+    const call = () => submitConversationQuestion(f.store, failing, { now: () => new Date('2026-01-01T00:00:00.000Z') }, f.processor, id, `Bearer ${token}`, envelope(), {}, undefined, {}, undefined, 'obtain');
+    await expect(call()).rejects.toMatchObject({ code: 'result_unavailable' });
+    expect(f.store.close).not.toHaveBeenCalled(); expect(f.closed.size).toBe(0);
+    // Once the publication reads again, the same ↻ admits the original.
+    failing.readProcessingSnapshot.mockResolvedValue({ kind: 'available', publication: structuredClone(publication) } as never);
+    await expect(call()).resolves.toMatchObject({ requestId: 'request' });
+    expect(f.state.messages).toHaveLength(1);
+  });
+
+  it('closes on a confirmed missing publication', async () => {
+    const f = await fixture();
+    const missing = { readSnapshot: vi.fn(), readProcessingSnapshot: vi.fn(async () => ({ kind: 'unavailable' as const })) };
+    await expect(submitConversationQuestion(f.store, missing, { now: () => new Date('2026-01-01T00:00:00.000Z') }, f.processor, id, `Bearer ${token}`, envelope(), {}, undefined, {}, undefined, 'obtain'))
+      .rejects.toMatchObject({ code: 'request_closed', closedReason: 'scope_unavailable' });
   });
 
   it('never closes an admitted request: a refused recovery keeps its own reason', async () => {

@@ -41,13 +41,19 @@ export interface AdmittedMessage {
   result?: import('./conversation-result.ts').ConversationResult;
 }
 export interface ProcessingLease { requestId: string; attemptId: string; until: number }
-export interface AdmissionState { messages: AdmittedMessage[]; lease: ProcessingLease | null }
+// closed: request ids refused and closed on « Obtenir la réponse » (never admitted).
+export interface AdmissionState { messages: AdmittedMessage[]; lease: ProcessingLease | null; closed?: ReadonlyArray<{ requestId: string; reason: ClosingReason }> }
 export type AdmissionErrorCode = 'invalid_request' | 'invalid_scope' | 'invalid_retry' | 'request_conflict' | 'request_in_progress' | 'conversation_busy' | 'catalog_stale' | 'scope_unavailable' | 'turn_limit_reached' | 'result_unavailable' | 'provider_unavailable' | 'request_closed';
 // Refusals of a never-admitted request that close it on « Obtenir la réponse ».
 export const CLOSING_REASONS = ['invalid_request', 'invalid_scope', 'invalid_retry', 'catalog_stale', 'scope_unavailable',
   'turn_limit_reached', 'provider_unavailable', 'conversation_busy'] as const satisfies readonly AdmissionErrorCode[];
 export type ClosingReason = typeof CLOSING_REASONS[number];
 export const isClosingReason = (code: unknown): code is ClosingReason => (CLOSING_REASONS as readonly unknown[]).includes(code);
+// A closed request id answers request_closed before any other check, whatever its body.
+export function assertNotClosed(state: AdmissionState, requestId: string) {
+  const closed = state.closed?.find(c => c.requestId === requestId);
+  if (closed) throw new AdmissionRejected('request_closed', undefined, undefined, closed.reason);
+}
 export interface CatalogIdentity { catalogRevision: string; catalogHash: string }
 export class AdmissionRejected extends Error {
   readonly code: AdmissionErrorCode;

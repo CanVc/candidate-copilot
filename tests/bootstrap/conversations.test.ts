@@ -41,7 +41,7 @@ function dbFixture() {
     if (statements[0]!.sql.startsWith('SELECT id FROM conversations')) {
       const [id, hash, after] = statements[0]!.values as string[];
       const row = await store.findAuthenticated(id!, hash!, after!);
-      return [{ success: true, results: row ? [{ id: row.conversationId }] : [] }, { success: true, results: [] }, { success: true, results: [] }];
+      return statements.map((_, i) => ({ success: true, results: i === 0 && row ? [{ id: row.conversationId }] : [] }));
     }
     if (statements[0]!.sql === 'SELECT * FROM active_publication') return statements.map(() => ({ success: true, results: [] }));
     if (statements[0]!.sql.startsWith('UPDATE conversation_creation_key')) {

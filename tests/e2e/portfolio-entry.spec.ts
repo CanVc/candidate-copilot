@@ -228,13 +228,20 @@ test('default Worker: distinguish missing documents from missing processor, neve
   await page.goto(url); await page.locator('.suggestion').first().click();
   await expect(status(page)).toContainText('documents publics ne sont pas disponibles');
   await expect(status(page)).not.toContainText(/admise|restauré/);
+  const chosen = await page.getByRole('textbox').inputValue();
   await fixtureDb(local, 'seed');
+  // « Vérifier à nouveau » reads again, never sends: the documents are back, processing is still missing.
+  await page.getByRole('button', { name: 'Vérifier à nouveau' }).click();
+  await expect(status(page)).toContainText('traitement local n’est pas disponible');
+  await expect(page.getByRole('textbox')).toHaveValue(chosen); await counts(local, 1, 0);
   await page.goto(`${url}?diagnostic`); await expect(status(page)).toHaveText('Worker disponible.');
   await page.getByRole('link', { name: 'Retour au portfolio' }).click(); await free(page).click();
   await expect(status(page)).toContainText('traitement local n’est pas disponible');
   await expect(status(page)).not.toContainText(/admise|restauré/);
   await expect(page.locator('.send-hint')).toHaveText('Traitement indisponible'); await expect(page.locator('.send-hint')).toBeInViewport({ ratio: 1 });
-  await expect(page.getByRole('textbox')).not.toBeEditable(); await expect(page.locator('#input-guidance')).toHaveCount(0);
+  // The draft stays editable and the block can be checked again; nothing can be sent.
+  await expect(page.getByRole('textbox')).toBeEditable(); await expect(page.locator('#input-guidance')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Vérifier à nouveau' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Envoyer' })).toBeDisabled();
   await counts(local, 2, 0);
 });
@@ -291,7 +298,7 @@ test('history denial before creation is a known no-send, not an uncertain POST',
   await free(page).click(); await expect(page.getByText(/n’a pas été créée/)).toBeVisible(); expect(posts).toBe(0);
 });
 
-test('stale publication identity is rejected, not updated and resubmitted', async ({ local, page }) => {
+test('stale publication identity is rejected, never resubmitted; « Vérifier à nouveau » loads the current catalog for an explicit send', async ({ local, page }) => {
   await start(local);
   // Project a different publication, not inconsistent revisions for one hash.
   // The real Worker still owns admission and returns its actual identity.
@@ -309,6 +316,29 @@ test('stale publication identity is rejected, not updated and resubmitted', asyn
 
   await expect(page.locator('.answer-turn')).toHaveCount(0);
   await counts(local, 1, 0); expect(posts).toBe(1);
+  // The real catalog is announced again. The check reads it and sends nothing; the visitor sends.
+  await page.unroute('**/api/health');
+  const verify = page.getByRole('button', { name: 'Vérifier à nouveau' }), send = page.getByRole('button', { name: 'Envoyer' });
+  await verify.focus(); await page.keyboard.press('Enter');
+  await expect(send).toBeEnabled(); await expect(page.getByRole('textbox')).toBeFocused(); await expect(page.getByRole('textbox')).toHaveValue(question);
+  await counts(local, 1, 0); expect(posts).toBe(1);
+  await send.click();
+  await expect(page.locator('.answer-turn .sent-question')).toHaveText(question); await counts(local, 1, 1); expect(posts).toBe(2);
+});
+
+test('a failed first read keeps the conversation: « Vérifier à nouveau », then the chosen suggestion is sent only on request', async ({ local, page }) => {
+  await start(local);
+  let posts = 0; page.on('request', req => { if (req.url().endsWith('/messages')) posts++; });
+  await page.route('**/api/conversations/*', route => route.abort(), { times: 1 });
+  await page.goto(url); const chosen = page.locator('.suggestion').first(), question = await chosen.innerText(); await chosen.click();
+  const field = page.getByRole('textbox'), send = page.getByRole('button', { name: 'Envoyer' }), verify = page.getByRole('button', { name: 'Vérifier à nouveau' });
+  await expect(status(page)).toContainText('Impossible de vérifier');
+  await expect(field).toHaveValue(question); await expect(field).toBeEditable(); await expect(send).toBeDisabled();
+  await verify.focus(); await page.keyboard.press('Enter');
+  await expect(send).toBeEnabled(); await expect(field).toBeFocused(); await expect(field).toHaveValue(question);
+  await counts(local, 1, 0); expect(posts).toBe(0);
+  await send.click();
+  await expect(page.locator('.answer-turn .sent-question')).toHaveText(question); await counts(local, 1, 1); expect(posts).toBe(1);
 });
 
 test('rapid activations claim once; a delayed saved result preserves draft, focus and caret until lifecycle exit', async ({ local, page }) => {
@@ -594,6 +624,13 @@ for (const [code, httpStatus, reason, timed] of [
     await expect(status(page)).not.toContainText('restauré');
     await page.clock.runFor(65_000); await expect(send).toBeDisabled(); await page.locator('form').dispatchEvent('submit');
     await counts(local, 1, 0); expect(calls).toBe(before);
+    const verify = page.getByRole('button', { name: 'Vérifier à nouveau' });
+    if (code === 'turn_limit_reached') { await expect(verify).toHaveCount(0); return; }
+    // The block has lifted on the server: the check reads it, then the visitor sends the restored text.
+    await page.unroute('**/messages');
+    await verify.click(); await expect(send).toBeEnabled(); await expect(field).toHaveValue(draft); await counts(local, 1, 0);
+    await send.click();
+    await expect(page.locator('.answer-turn .sent-question')).toHaveText(draft); await counts(local, 1, 1);
   } finally { await page.close(); }
 });
 
@@ -1124,12 +1161,58 @@ test('a never-received question the service can no longer accept is closed: not 
   await expect(status(page)).toContainText('catalogue a changé');
   await expect(field).toHaveValue(question); await expect(field).toBeFocused(); await expect(send).toBeDisabled();
   await expect(obtainButton(page)).toHaveCount(0); await expect(page.locator('.pending-turn')).toHaveCount(0);
-  // Even once its catalog is published again, the delayed original can never be admitted.
-  await fixtureDb(local, 'replace-full');
-  const late = await page.request.post(`${url}api/conversations/${access.conversationId}/messages`,
+  // The delayed original, still under its old catalog, learns that it is closed before any other check.
+  const late = () => page.request.post(`${url}api/conversations/${access.conversationId}/messages`,
     { headers: { Authorization: `Bearer ${access.sessionToken}`, 'Content-Type': 'application/json' }, data: posts[0]!.body });
-  expect(late.status()).toBe(409); expect((await late.json()).error).toMatchObject({ code: 'request_closed', reason: 'catalog_stale' });
-  await counts(local, 1, 0); expect(posts.map(p => p.action)).toEqual([undefined, 'obtain']);
+  const stale = await late();
+  expect(stale.status()).toBe(409); expect((await stale.json()).error).toMatchObject({ code: 'request_closed', reason: 'catalog_stale' });
+  await counts(local, 1, 0);
+  // « Vérifier à nouveau » loads the current catalog without sending; the visitor sends the text as a new question.
+  await page.getByRole('button', { name: 'Vérifier à nouveau' }).click();
+  await expect(send).toBeEnabled(); await expect(field).toHaveValue(question); await counts(local, 1, 0);
+  await send.click();
+  await expect(page.locator('.answer-turn .sent-question')).toHaveText(question); await counts(local, 1, 1);
+  expect(posts.map(p => p.action)).toEqual([undefined, 'obtain', undefined]);
+  expect(posts[2]!.body.requestId).not.toBe(posts[0]!.body.requestId);
+  expect((posts[2]!.body.selection as { catalogHash: string }).catalogHash).not.toBe((posts[0]!.body.selection as { catalogHash: string }).catalogHash);
+  // Even once its catalog is published again, the original can never be admitted.
+  await fixtureDb(local, 'replace-full');
+  const again = await late();
+  expect(again.status()).toBe(409); expect((await again.json()).error).toMatchObject({ code: 'request_closed', reason: 'catalog_stale' });
+  await counts(local, 1, 1);
+});
+
+test('an observation that outlasts its window hands ↻ back, reads nothing more, and ↻ then obtains the answer', async ({ local, page }) => {
+  await start(local, 'slow'); await page.clock.install(); await openFree(page);
+  const posts = recordPosts(page), field = page.getByRole('textbox');
+  let processed!: () => void; const done = new Promise<void>(r => { processed = r; });
+  await page.route('**/messages', async route => { const response = await route.fetch(); processed(); await route.fulfill({ response }).catch(() => {}); }, { times: 1 });
+  // Every conversation read keeps reporting the question in progress.
+  let reads = 0, frozen: string | null = null;
+  await page.route('**/api/conversations/*', async route => {
+    reads++;
+    if (frozen) return route.fulfill({ status: 200, contentType: 'application/json', body: frozen });
+    const response = await route.fetch(), body = await response.text();
+    if ((JSON.parse(body) as { processing?: { status?: string } }).processing?.status === 'in_progress') frozen = body;
+    return route.fulfill({ response, body });
+  });
+  await field.fill('Question lente ?'); await page.getByRole('button', { name: 'Envoyer' }).click();
+  await page.clock.fastForward(messageTransportWaitMs());
+  await expect(status(page)).toContainText('Résultat inconnu');
+  await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 10);
+  await obtainButton(page).click();
+  await expect(status(page)).toContainText('Traitement de la question en cours');
+  await page.clock.runFor(3000); await expect.poll(() => reads).toBeGreaterThan(0); await expect.poll(() => frozen).not.toBeNull();
+  await page.clock.runFor(45_000);
+  await expect(obtainButton(page)).toBeVisible(); await expect(page.locator('.waiting')).toHaveCount(0);
+  await expect(status(page)).toContainText('Résultat inconnu');
+  const afterWindow = reads;
+  await page.clock.runFor(30_000); expect(reads).toBe(afterWindow);
+  await page.unroute('**/api/conversations/*'); await done;
+  await obtainButton(page).click();
+  await expect(page.locator('.answer-turn .sent-question')).toHaveText('Question lente ?');
+  await expect(field).toHaveValue(''); await counts(local, 1, 1);
+  expect(posts.map(p => p.action)).toEqual([undefined, 'obtain', 'obtain']);
 });
 
 test('« Réessayer » a recorded failure as a new turn without touching the draft; a lost retry result is obtained with ↻', async ({ local, page }) => {

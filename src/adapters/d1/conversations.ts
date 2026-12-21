@@ -24,6 +24,7 @@ export class D1ConversationStore implements ConversationStore {
       this.db.prepare('SELECT id FROM conversations WHERE id = ? AND session_token_hash = ? AND created_at > ?').bind(conversationId, sessionTokenHash, createdAfter),
       this.db.prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY ordinal').bind(conversationId),
       this.db.prepare('SELECT * FROM conversation_processing_leases WHERE conversation_id = ?').bind(conversationId),
+      this.db.prepare('SELECT request_id, reason FROM conversation_closed_requests WHERE conversation_id = ?').bind(conversationId),
       ...resultReads(this.db, conversationId),
     ];
     check?.();
@@ -32,15 +33,19 @@ export class D1ConversationStore implements ConversationStore {
     if (results.some((r) => !r.success)) throw new Error('Admission read unavailable');
     if (!results[0]?.results.length) return null;
     const lease = results[2]?.results[0];
+    const closed = results[3]!.results.map((row) => {
+      if (typeof row.request_id !== 'string' || !isClosingReason(row.reason)) throw new Error('Admission read unavailable');
+      return { requestId: row.request_id, reason: row.reason };
+    });
     return { messages: results[1]!.results.map((row) => {
       check?.();
       const message = readMessage(row);
-      const result = readResult(message, results.slice(3).map((r) => r.results));
-      const answer = results[3]!.results.find((a) => a.message_id === message.messageId);
+      const result = readResult(message, results.slice(4).map((r) => r.results));
+      const answer = results[4]!.results.find((a) => a.message_id === message.messageId);
       return result ? { ...message, result, resultSequence: Number(answer?.result_sequence), contextReset: answer?.context_reset === 1 } : message;
     }), lease: lease ? {
       requestId: String(lease.request_id), attemptId: String(lease.attempt_id), until: Number(lease.processing_until),
-    } : null };
+    } : null, closed };
   }
   async admit(command: AtomicAdmission, check?: () => void): Promise<AdmissionOutcome> {
     const { conversationId, sessionTokenHash, requestId, identity, messageId, attemptId, limits, publication, recover, retryOriginMessageId } = command;

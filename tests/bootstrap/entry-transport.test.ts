@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createEntry, endOpening, initialScope, readConversation, receiveOpening, submitAttempt } from '../../frontend/src/entry-transport';
+import { createEntry, currentCatalog, endOpening, readConversation, receiveOpening, submitAttempt } from '../../frontend/src/entry-transport';
 import { claim, completedTurns, editDraft, emptyComposer, mergeRead, settle, type DirectAttempt, type ReceivedTurn, type TranscriptRow } from '../../frontend/src/composer-state';
 import { messageTransportWaitMs } from '../../frontend/src/message-transport';
 import { assembleValidatedArtifacts } from '../../tools/public-content/build';
@@ -89,24 +89,33 @@ it('bounds a lost creation body and ignores a later valid receipt', async () => 
   expect((await result).kind).toBe('uncertain'); expect(observed?.aborted).toBe(true); close(access);
 });
 
-it('reads only a fresh empty authenticated view and coherent live scope', async () => {
+it('reads the conversation with its credential and the current catalog without one', async () => {
   const fetch = vi.fn(async (url: string, _init: RequestInit) => url === '/api/health'
     ? response({ status: 'ok', ...scope, catalogAssetPath: `/assets/resources-catalog.${scope.catalogHash}.json` })
     : response({ conversationId: access.conversationId, processing: { status: 'idle' }, transcript: [], admission: { available: true } }));
   vi.stubGlobal('fetch', fetch);
-  expect(await initialScope(access, signal())).toEqual(scope);
-  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(await readConversation(access, signal())).toEqual({ kind: 'view', rows: [], authority: { kind: 'ready' } });
+  expect(await currentCatalog(signal())).toEqual(scope);
   const [view, health] = fetch.mock.calls;
   expect(view![0]).toBe(`/api/conversations/${access.conversationId}`);
   expect(new Headers(view![1].headers).get('Authorization') === `Bearer ${access.sessionToken}`).toBe(true);
   expect(new Headers(health![1].headers).has('Authorization')).toBe(false);
 });
 
+it('reports a missing publication, and nothing usable from an unexpected catalog answer', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => response({ status: 'unavailable' }, 503)));
+  expect(await currentCatalog(signal())).toEqual({ kind: 'scope' });
+  vi.stubGlobal('fetch', vi.fn(async () => response({ status: 'ok', ...scope }, 200)));
+  expect(await currentCatalog(signal())).toEqual({ kind: 'unverified' });
+  vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('offline'); }));
+  expect(await currentCatalog(signal())).toEqual({ kind: 'unverified' });
+});
+
 it('does not release a question on contradictory readiness', async () => {
   const fetch = vi.fn(async () => response({ conversationId: access.conversationId, processing: { status: 'idle' }, transcript: [],
     admission: { available: true, reason: 'processing_unavailable' } }));
   vi.stubGlobal('fetch', fetch);
-  expect(await initialScope(access, signal())).toEqual({ kind: 'unverified' }); expect(fetch).toHaveBeenCalledTimes(1);
+  expect(await readConversation(access, signal())).toEqual({ kind: 'unavailable' }); expect(fetch).toHaveBeenCalledTimes(1);
 });
 
 it.each([
@@ -277,8 +286,7 @@ it('distinguishes fresh empty idle authority from a coherent but unexpected acti
     { transcript: [active], processing: { status: 'in_progress', requestId: 'r' }, admission: { available: false, reason: 'conversation_busy' } },
     { transcript: [], processing: { status: 'idle' }, admission: { available: false, reason: 'turn_limit_reached' } },
   ]) {
-    const fetch = vi.fn(async () => response({ ...view, conversationId: access.conversationId })); vi.stubGlobal('fetch', fetch);
-    expect(await initialScope(access, signal())).toEqual({ kind: 'unverified' }); expect(fetch).toHaveBeenCalledTimes(1);
+    vi.stubGlobal('fetch', vi.fn(async () => response({ ...view, conversationId: access.conversationId })));
     expect(await admissionRead([])).toEqual(view.transcript.length ? { authority: { kind: 'busy' }, confirmedTurns: [] } : { authority: { kind: 'unverified' } });
   }
 });

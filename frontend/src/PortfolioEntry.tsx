@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { CREATION_UNCERTAINTY_NOTICE, type CreatedConversation } from '../../src/shared/conversation';
 import { countQuestionCharacters, DEFAULT_ADMISSION_LIMITS, type CatalogIdentity } from '../../src/shared/conversation-admission';
-import { capturedQuestion, canSend, claim, claimRecovery, claimRetry, clearAccess, editDraft, emptyComposer, inputProblem, isRetry, mergeRead, observationEnded,
+import { canSend, canVerify, capturedQuestion, claim, claimRecovery, claimRetry, clearAccess, editDraft, emptyComposer, inputProblem, isRetry, mergeRead, observationEnded,
   resolveRejected, retryBlock, settle, waiting, type Attempt, type Authority, type ComposerState, type ReceivedTurn, type Refused, type Rejection, type TranscriptRow } from './composer-state';
-import { createEntry, endOpening, initialScope, observationIntervalMs, observationWindowMs, readConversation, receiveOpening, submitAttempt } from './entry-transport';
+import { createEntry, currentCatalog, endOpening, observationIntervalMs, observationWindowMs, readConversation, receiveOpening, submitAttempt } from './entry-transport';
 
 import { AnswerTurn } from './AnswerTurn';
 
@@ -19,7 +19,7 @@ const notices = {
   recorded: 'Le service local a enregistré un résultat simulé pour cette question.',
   failed: 'Le service local a enregistré un échec de traitement pour cette question.',
   unknown: 'Résultat inconnu : le service a peut-être enregistré la question. Aucun renvoi automatique.',
-  stale: 'Le catalogue a changé. L’envoi dans le périmètre choisi est bloqué.',
+  stale: 'Le catalogue a changé. « Vérifier à nouveau » charge le catalogue actuel, sans rien envoyer.',
   scope: 'Les documents publics ne sont pas disponibles dans ce périmètre. Aucun autre périmètre ne sera utilisé.',
   processor: 'Le traitement local n’est pas disponible. Aucun modèle ne prend le relais.',
   access: 'Cette conversation n’est pas accessible.',
@@ -96,12 +96,17 @@ export default function PortfolioEntry() {
   const [viewer, setViewer] = useState<string | null>(null);
   const lifecycle = useRef<AbortController | null>(null);
   const gate = useRef<'landing' | 'renew' | 'locked'>(screen === 'interrupted' ? 'renew' : 'landing');
-  const session = useRef<{ access: CreatedConversation; scope: CatalogIdentity } | null>(null);
-  const reading = useRef<Promise<void> | null>(null);
+  // scope: the catalog identity new direct questions are sent under; null until
+  // read, and again whenever the server reports it changed or unavailable.
+  const session = useRef<{ access: CreatedConversation; scope: CatalogIdentity | null } | null>(null);
+  // The read in flight, per session: an earlier session's read never delays this one.
+  const reading = useRef<{ access: CreatedConversation; run: Promise<void> } | null>(null);
   const observing = useRef(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const refusalCard = useRef<HTMLElement>(null);
   const sendButton = useRef<HTMLButtonElement>(null);
+  const verifyButton = useRef<HTMLButtonElement>(null);
+  const verifyFocus = useRef(false);
   const returnLink = useRef<HTMLAnchorElement>(null);
   const focusBeforeDenial = useRef<Element | null>(null);
   const recoveryFocus = useRef<{ requestId: string; anchor: HTMLElement } | null>(null);
@@ -122,6 +127,12 @@ export default function PortfolioEntry() {
       document.getElementById(`answer-${focus.requestId}`) : focus.anchor.querySelector<HTMLElement>('button.obtain');
     target?.focus({ preventScroll: true });
   }, [state]);
+  useLayoutEffect(() => {
+    // « Vérifier à nouveau » lifted the block and left: focus moves to the draft.
+    if (!verifyFocus.current || verifyButton.current) return;
+    verifyFocus.current = false;
+    if (document.activeElement === document.body) field.current?.focus({ preventScroll: true });
+  }, [state]);
   const heading = useRef<HTMLHeadingElement>(null);
   // Event handlers and transport callbacks share the same synchronous owner;
   // rendering may be batched, but the next action always sees the latest edit/claim.
@@ -131,6 +142,7 @@ export default function PortfolioEntry() {
       lifecycle.current?.abort(); session.current = null; setViewer(null);
       next = clearAccess(next);
     }
+    if ((next.authority.kind === 'stale' || next.authority.kind === 'scope') && session.current) session.current.scope = null;
     current.current = next; render(next);
   }
   useEffect(() => {
@@ -152,18 +164,23 @@ export default function PortfolioEntry() {
   type Session = NonNullable<typeof session.current>;
   const live = (owner: Session, signal: AbortSignal) => !signal.aborted && session.current === owner;
   // The only conversation read. Reads never overlap; each one is merged by mergeRead.
+  // Without a current catalog identity, it is read first: « Envoyer » needs both.
   function refresh(owner: Session, signal: AbortSignal, refused?: Refused): Promise<void> {
-    if (reading.current) return reading.current;
+    if (reading.current?.access === owner.access) return reading.current.run;
     const run = (async () => {
+      const catalog = owner.scope ? null : await currentCatalog(signal);
+      if (!live(owner, signal)) return;
+      if (catalog && !('kind' in catalog)) owner.scope = catalog;
       const read = await readConversation(owner.access, signal);
       if (!live(owner, signal)) return;
       const state = current.current;
       if (read.kind !== 'view') { update({ ...state, authority: { kind: read.kind === 'access' ? 'access' : 'unverified' } }); return; }
-      const next = mergeRead(state, read, refused);
+      let next = mergeRead(state, read, refused);
+      if (catalog && 'kind' in catalog && next.authority.kind === 'ready') next = { ...next, authority: catalog };
       if (refused && next.pending === refused.attempt && refusalCard.current?.contains(document.activeElement)) field.current?.focus({ preventScroll: true });
       update(next);
-    })().finally(() => { reading.current = null; });
-    reading.current = run;
+    })().finally(() => { if (reading.current?.run === run) reading.current = null; });
+    reading.current = { access: owner.access, run };
     // Whatever made the request in progress, it is observed until it settles.
     return run.then(() => {
       const { pending } = current.current;
@@ -176,10 +193,12 @@ export default function PortfolioEntry() {
     if (observing.current) return;
     observing.current = true;
     try {
+      // No read starts after the window ends.
       const end = Date.now() + observationWindowMs;
-      while (Date.now() < end) {
-        await pause(observationIntervalMs, signal);
+      for (let left = observationWindowMs; left > 0; left = end - Date.now()) {
+        await pause(Math.min(observationIntervalMs, left), signal);
         if (!live(owner, signal) || !observedWaiting(attempt)) return;
+        if (Date.now() >= end) break;
         await refresh(owner, signal);
         if (!live(owner, signal) || !observedWaiting(attempt)) return;
       }
@@ -201,7 +220,7 @@ export default function PortfolioEntry() {
   }
   async function send() {
     const owner = session.current, signal = lifecycle.current?.signal;
-    if (!owner || !signal || signal.aborted) return;
+    if (!owner?.scope || !signal || signal.aborted) return;
     const state = current.current, next = claim(state, owner.access.conversationId, owner.scope);
     if (next === state) return;
     if (document.activeElement === sendButton.current) field.current?.focus({ preventScroll: true });
@@ -211,6 +230,8 @@ export default function PortfolioEntry() {
   async function retry(originRequestId: string) {
     const owner = session.current, signal = lifecycle.current?.signal;
     if (!owner || !signal || signal.aborted) return;
+    if (reading.current?.access === owner.access) await reading.current.run; // A write never overlaps a read.
+    if (!live(owner, signal)) return;
     const state = current.current, next = claimRetry(state, owner.access.conversationId, originRequestId);
     if (next === state) return;
     update(next);
@@ -219,7 +240,7 @@ export default function PortfolioEntry() {
   async function obtain(requestId: string, button: HTMLButtonElement) {
     const owner = session.current, signal = lifecycle.current?.signal;
     if (!owner || !signal || signal.aborted) return;
-    await reading.current; // A write never overlaps a read.
+    if (reading.current?.access === owner.access) await reading.current.run; // A write never overlaps a read.
     if (!live(owner, signal)) return;
     const state = current.current, next = claimRecovery(state, owner.access.conversationId, requestId);
     if (next === state || !next.pending) return;
@@ -231,9 +252,11 @@ export default function PortfolioEntry() {
     update(next);
     await post(owner, signal, next.pending, 'obtain');
   }
+  // A read, never a send: the server says whether the block has lifted.
   async function verifyAgain() {
     const owner = session.current, signal = lifecycle.current?.signal;
-    if (!owner || !signal || signal.aborted || current.current.pending || reading.current) return;
+    if (!owner || !signal || signal.aborted || !canVerify(current.current) || reading.current?.access === owner.access) return;
+    verifyFocus.current = document.activeElement === verifyButton.current;
     await refresh(owner, signal);
   }
   async function enter(suggestion?: string) {
@@ -245,7 +268,7 @@ export default function PortfolioEntry() {
     lifecycle.current = controller;
     const { signal } = controller;
     setScreen('creating');
-    await receiveOpening(lifecycle, controller, createEntry(signal), creation => {
+    await receiveOpening(lifecycle, controller, createEntry(signal), async creation => {
       if (creation.kind === 'limited') {
         setResume(creation.resume); setScreen('limited');
         try { history.replaceState({ entryResume: creation.resume }, '', marker); } catch { /* Keep current confirmed receipt. */ }
@@ -256,16 +279,17 @@ export default function PortfolioEntry() {
         gate.current = 'renew'; setScreen('uncertain'); return;
       }
       update(emptyComposer(suggestion)); setScreen('conversation');
-      return receiveOpening(lifecycle, controller, initialScope(creation.access, signal), scope => {
-        if ('kind' in scope) { update({ ...current.current, authority: scope }); return; }
-        session.current = { access: creation.access, scope };
-        update({ ...current.current, authority: { kind: 'ready' } });
-        if (suggestion !== undefined) return send();
-      });
+      const owner: Session = { access: creation.access, scope: null };
+      session.current = owner;
+      await refresh(owner, signal);
+      // The chosen suggestion is sent once, only if this first check allows it at once.
+      if (suggestion !== undefined && live(owner, signal)) return send();
     });
   }
 
-  const problem = session.current ? inputProblem(state, state.authority.kind === 'ready' && !state.pending) : null;
+  // The opening check (first catalog and conversation read) keeps the draft read-only, as before any session.
+  const opening = state.authority.kind === 'checking' && !session.current?.scope && !state.rows.length && !state.pending;
+  const problem = session.current && !opening ? inputProblem(state, state.authority.kind === 'ready' && !state.pending) : null;
   const sendHint = state.pending ? (waiting(state) ? 'En attente •••' : 'Résultat inconnu') :
     state.authority.kind === 'ready' ? null : {
       checking: 'Vérification en cours', limit: 'Limite atteinte', scope: 'Documents indisponibles', stale: 'Catalogue modifié',
@@ -286,7 +310,7 @@ export default function PortfolioEntry() {
     if (blocked === 'invalid') return 'Cette question dépasse la longueur autorisée pour le réessai.';
     return blocked ? availabilityText(state.authority) : undefined;
   }
-  const verifiable = !!session.current && !pending && (state.authority.kind === 'busy' || state.authority.kind === 'unverified');
+  const verifiable = !!session.current && canVerify(state);
   const footer = <footer><a href="/?diagnostic">Diagnostic technique local</a></footer>;
   return <main className={screen === 'conversation' ? 'conversation' : 'landing'}>
     {screen === 'landing' || screen === 'creating' ? <>
@@ -331,7 +355,7 @@ export default function PortfolioEntry() {
         })}
         <section className="receipt" aria-label="État de la conversation" tabIndex={-1}>
           <p role="status" className={waiting(state) ? 'visually-hidden' : undefined}>{statusText(state)}</p>
-          {verifiable && <button type="button" onKeyDown={suppressRepeatedEnter} onClick={() => void verifyAgain()}>Vérifier à nouveau</button>}
+          {verifiable && <button ref={verifyButton} type="button" onKeyDown={suppressRepeatedEnter} onClick={() => void verifyAgain()}>Vérifier à nouveau</button>}
         </section>
         {state.authority.kind === 'access' && <a ref={returnLink} href="/">Retour à l’entrée sans créer de conversation</a>}
         {rejected && <section ref={refusalCard} className="card rejected" aria-label="Question non admise"><h2>Question non admise</h2>
@@ -346,7 +370,7 @@ export default function PortfolioEntry() {
       <form className="composer" onSubmit={event => { event.preventDefault(); void send(); }}>
         <label htmlFor="question">{!items.length ? 'Votre première question' : 'Votre prochaine question'}</label>
         {latest && <button type="button" className="read-latest" onClick={() => document.getElementById(`answer-${latest.requestId}`)?.focus()}>Lire le dernier résultat</button>}
-        <textarea ref={field} id="question" value={state.text} required readOnly={!session.current}
+        <textarea ref={field} id="question" value={state.text} required readOnly={!session.current || opening}
           aria-invalid={!!state.text && !!problem} aria-describedby={problem ? "count input-guidance" : "count"} rows={3}
           onChange={event => update(editDraft(current.current, event.currentTarget.value))} />
         {problem && <p id="input-guidance">{problem}</p>}
