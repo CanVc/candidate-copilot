@@ -2,7 +2,7 @@
 title: 'Retry a recorded technical failure in its original context'
 type: 'feature'
 created: '2026-11-25'
-status: 'in-review'
+status: 'done'
 route: 'owner-directed rework (2026-11-26)'
 baseline_commit: 'fe945adfe414b4d69ac8ec404194912fa98f2cf0'
 ---
@@ -48,7 +48,7 @@ Authenticated global conversation only. Preserve original text, immutable scope,
 
 ## Verification
 
-`npm run typecheck`, `npm test` (including `tests/bootstrap/composer-invariants.test.ts` and `conversation-obtain.test.ts`), `npm run build`, and the local Playwright suites `portfolio-entry`, `conversations`, `d1` and passage viewing, with simulated processing only. Human keyboard, touch, screen-reader and copy validation remain open.
+`npm run typecheck`, `npm test` (including `tests/bootstrap/composer-invariants.test.ts` and `conversation-obtain.test.ts`), `npm run build`, and the local Playwright suites `portfolio-entry`, `conversations`, `d1` and passage viewing, with simulated processing only. On 2026-12-27, on commit `119e0ad`: typecheck and build passed, Vitest 1204 passed, full Playwright suite 145 passed (five network-isolated shards). BC then accepted the tests and closed 2.18 and 2.19 the same day.
 
 ## History
 

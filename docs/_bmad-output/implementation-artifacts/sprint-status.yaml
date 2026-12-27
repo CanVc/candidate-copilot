@@ -133,7 +133,7 @@
 # - Tracking closure only: no new tests run. Prior verification limits and deferred risks still stand.
 # - This acceptance does not cover later stories, provider activation, billing or launch.
 generated: 10-19-2026 21:56
-last_updated: 11-26-2026 13:51
+last_updated: 12-27-2026
 project: candidate-copilot
 project_key: NOKEY
 tracking_system: file-system
@@ -186,10 +186,10 @@ development_status:
   2-16-read-answers-and-inspect-passage-local-source-excerpts: in-progress
   # Local technical review complete with notes; BC acceptance and publication remain open.
   2-17-compose-the-next-question-without-altering-the-sent-one: review
-  # Local technical closure by BC decision after 12 review rounds; BC acceptance and publication remain open.
-  2-18-verify-unknown-outcomes-and-recover-the-original-submission: review
-  # Owner-directed rework on 2026-11-26 after 6 + 2 review rounds: server-decided fate (obtain + closure), 2.18 revised. BC acceptance and human keyboard/touch/screen-reader validation remain open.
-  2-19-retry-a-recorded-technical-failure-in-its-original-context: review
+  # Accepted and closed by BC on 2026-12-27 (12 review rounds, revised by 2.19). Publication remains open.
+  2-18-verify-unknown-outcomes-and-recover-the-original-submission: done
+  # Owner-directed rework on 2026-11-26 after 6 + 2 review rounds: server-decided fate (obtain + closure), 2.18 revised. Accepted and closed by BC on 2026-12-27. Publication remains open.
+  2-19-retry-a-recorded-technical-failure-in-its-original-context: done
   2-20-preserve-same-tab-continuity-without-cross-visit-identity: backlog
   2-21-restore-reading-state-and-observe-reloaded-work-without-resu: backlog
   2-22-complete-global-conversation-copy-and-accessibility-evidence: backlog
