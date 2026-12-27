@@ -1431,7 +1431,7 @@ So that checking progress does not restart work or displace what I am reading.
 **Given** an observation error or exhausted window,
 **When** status cannot be verified,
 **Then** UI honestly offers Vérifier à nouveau and retains original pending state instead of claiming generation failed or permitting a blind competing send,
-**And** manual verification may start another bounded read window without hidden processing retry (AR35).
+**And** manual verification may start another bounded read window without hidden processing retry (AR35). *(Applied since 2026-12-28 as: « Vérifier à nouveau » while the reloaded conversation has not been read; then only ↻ « Obtenir la réponse » for the pending question, per the 2.19 decision of 2026-11-26.)*
 
 **Given** result arrival while the reader is scrolled up or editing,
 **When** pending state resolves,

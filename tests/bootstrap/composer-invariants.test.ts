@@ -179,6 +179,8 @@ function run(seed: number, steps: number) {
     if (state.authority.kind === 'ready' && scope === null) state = { ...state, authority: { kind: 'unverified' } };
     forgetStaleScope();
     if (!lost && read.snapshot!.rows.some(row => foreignIds.has(row.requestId)) && state.authority.kind === 'ready') fail('a foreign row permitted a send');
+    // A failed read ends the observation: ↻ takes over.
+    if (observing && lost) { state = observationEnded(state); observing = false; }
     if (state.pending && state.phase === 'waiting') observing = true; // The page observes after every read.
   };
   // Checked after every step, including the recovery below.
@@ -257,7 +259,7 @@ function run(seed: number, steps: number) {
         if (post.stage !== 'server') post.stage = 'answered';
         post.answer = undefined; post.gone = true;
       }
-      const before = state, kept = decodeCapsule(encodeCapsule({ access, ...state }));
+      const before = state, kept = decodeCapsule(encodeCapsule({ access, view: null, ...state }));
       if (!kept) return fail('the kept state is not readable');
       state = restoredComposer(kept); scope = null; observing = false; reads.splice(0); reads.push({}); reloads++;
       if (state.pending) resumed++;

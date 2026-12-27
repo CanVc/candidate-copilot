@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { claimRecovery, emptyComposer, canVerify, mergeRead, restoredComposer, type Attempt, type DirectAttempt, type TranscriptRow } from '../../frontend/src/composer-state';
 import { continuesTab, decodeCapsule, encodeCapsule, type Capsule } from '../../frontend/src/session-capsule';
+import type { ReadingView } from '../../frontend/src/reading-view';
 import type { SubmittedScope } from '../../src/shared/conversation-admission';
 
 const conversationId = '11111111-1111-4111-8111-111111111111', id = '22222222-2222-4222-8222-222222222222', other = '33333333-3333-4333-8333-333333333333';
@@ -9,25 +10,34 @@ const identity = { catalogRevision: 'b'.repeat(40), catalogHash: 'a'.repeat(64) 
 const scope: SubmittedScope = { version: 1, mode: 'global_public', ...identity, resources: [], eligibleDocumentIds: ['doc'] };
 const direct: DirectAttempt = { conversationId, revision: 3, body: { requestId: id, question: '  <b>Question</b> 😀 ', selection: { ...identity, resourceIds: [] } } };
 const retry: Attempt = { conversationId, body: { requestId: id, retryOfRequestId: other }, question: 'Question', scope };
-const capsule = (over: Partial<Capsule> = {}): Capsule => ({ access, pending: null, rejected: null, text: 'Brouillon', revision: 4, refusedLength: null, ...over });
+const capsule = (over: Partial<Capsule> = {}): Capsule => ({ access, pending: null, rejected: null, text: 'Brouillon', revision: 4, refusedLength: null, view: null, ...over });
+const view: ReadingView = { guide: false, top: 12.5, anchor: { turn: id, block: 'b1', offset: -40.25 }, caret: { start: 1, end: 2, top: 0 }, focus: { control: 'retry', turn: id },
+  sources: { turn: id, block: 'b1', file: '["doc"]', expanded: ['["doc"]'], top: 3 } };
 const row = (over: Partial<TranscriptRow> = {}) => ({ requestId: id, messageId: 'm1', question: direct.body.question, createdAt: '2026-12-28T10:00:00.000Z', submittedScope: scope, status: 'in_progress', ...over }) as TranscriptRow;
 
 it.each([['empty', capsule({ text: '' })], ['direct', capsule({ pending: direct })], ['retry', capsule({ pending: retry })],
-  ['rejected', capsule({ rejected: { attempt: direct, reason: { kind: 'processor', resumeAt: '2026-12-29T00:00:00.000Z' } } })]])('round-trips a %s capsule exactly', (_, value) => {
+  ['view', capsule({ view })], ['rejected', capsule({ rejected: { attempt: direct, reason: { kind: 'processor', resumeAt: '2026-12-29T00:00:00.000Z' } } })]])('round-trips a %s capsule exactly', (_, value) => {
   expect(decodeCapsule(encodeCapsule(value))).toEqual(value);
 });
 it('keeps no transcript, result or notice, whatever else the state holds', () => {
-  const raw = encodeCapsule({ access, ...emptyComposer('x'), rows: [row()] } as Capsule);
-  expect(Object.keys(JSON.parse(raw)).sort()).toEqual(['access', 'pending', 'refusedLength', 'rejected', 'revision', 'text', 'version']);
+  const whole = { access, view: null, ...emptyComposer('x'), rows: [row()] };
+  const raw = encodeCapsule(whole);
+  expect(Object.keys(JSON.parse(raw)).sort()).toEqual(['access', 'pending', 'refusedLength', 'rejected', 'revision', 'text', 'version', 'view']);
 });
 it('rejects a whole capsule on any malformed, foreign or other-version part', () => {
   const base = JSON.parse(encodeCapsule(capsule({ pending: direct }))) as Record<string, unknown>;
   for (const raw of [null, '', '{', '[]', '"x"', ...[
-    { version: 2 }, { extra: 1 }, { text: 1 }, { revision: -1 }, { revision: 1.5 }, { refusedLength: 0 }, { refusedLength: '3' }, { access: { ...access, sessionToken: 'x' } }, { access: { ...access, conversationId: other } },
+    { version: 1 }, { extra: 1 }, { text: 1 }, { revision: -1 }, { revision: 1.5 }, { refusedLength: 0 },  { refusedLength: '3' }, { access: { ...access, sessionToken: 'x' } }, { access: { ...access, conversationId: other } },
     { pending: { ...direct, conversationId: other } }, { pending: { ...direct, body: { ...direct.body, requestId: '' } } }, { pending: { ...direct, answer: 'x' } },
     { pending: { ...direct, body: { ...direct.body, selection: { ...identity, resourceIds: ['project'] } } } }, { pending: undefined },
     { pending: { ...retry, scope: { ...scope, mode: 'selected' } } }, { rejected: { attempt: retry, reason: { kind: 'busy' } } }, { rejected: { attempt: direct, reason: { kind: 'other' } } },
   ].map(over => JSON.stringify({ ...base, ...over }))]) expect(decodeCapsule(raw), String(raw)).toBeNull();
+});
+it('an unreadable view is forgotten without losing the conversation', () => {
+  const base = JSON.parse(encodeCapsule(capsule({ pending: direct, view }))) as Record<string, unknown>;
+  for (const broken of [undefined, {}, { ...view, excerpt: 'x' }, { ...view, top: -1 }, { ...view, sources: { ...view.sources, text: 'x' } }, { ...view, caret: null }]) {
+    expect(decodeCapsule(JSON.stringify({ ...base, view: broken ?? 0 }))).toEqual(capsule({ pending: direct }));
+  }
 });
 it('continues only a reload whose previous document left after the navigation began', () => {
   const start = 1_800_000_000_000;

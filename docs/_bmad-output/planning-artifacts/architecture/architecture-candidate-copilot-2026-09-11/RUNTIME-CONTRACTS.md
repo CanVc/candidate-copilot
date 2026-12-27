@@ -240,6 +240,8 @@ After reload, GET authoritative state and reconcile by request id so the questio
 | Network error or observation budget exhausted | Stop automatic GETs, say “Impossible de vérifier le résultat”, and offer “Vérifier à nouveau”. Do not pretend the generation ended or allow a blind competing submission while state is unknown. |
 | Access unavailable | Stop observation, show the neutral message, clear inaccessible session state, offer a new conversation without auto-resubmission. |
 
+Revised application (2.21, 2026-12-28, from the 2026-11-26 decision that the server decides): « Vérifier à nouveau » is offered while the reloaded transcript has not been read. Once read, a pending question that was not found, or whose observation ended, offers only ↻ « Obtenir la réponse » under it.
+
 Manual “Vérifier à nouveau” reads current state; if still active it may start another bounded observation window. It is never a hidden retry of a failed GET or generation.
 
 ## 6. Usage limits and quota boundary

@@ -120,7 +120,9 @@ for (const mode of ['blocked', 'full'] as const) test(`${mode} storage: the conv
 
 test('a corrupt capsule restores nothing; losing access forgets everything kept', async ({ local, page }) => {
   await start(local); await openWithAnswer(page); await field(page).fill('Brouillon');
-  await page.evaluate(() => { const key = 'candidate-copilot.conversation'; const value = JSON.parse(sessionStorage.getItem(key)!); value.version = 0; sessionStorage.setItem(key, JSON.stringify(value)); });
+  await page.evaluate(() => (globalThis as unknown as EventTarget).addEventListener('pagehide', () => { // After the page's own last write.
+    const key = 'candidate-copilot.conversation', value = JSON.parse(sessionStorage.getItem(key)!); value.version = 0; sessionStorage.setItem(key, JSON.stringify(value));
+  }));
   await page.reload(); await expect(page.getByText(/ne reprend pas un accès/)).toBeVisible(); expect(await stored(page)).toEqual({});
   await page.getByRole('button', { name: /nouvelle conversation vide/ }).click(); await expect(field(page)).toHaveValue(''); await field(page).fill('Autre brouillon');
   await page.route('**/api/conversations/*', route => route.fulfill({ status: 401, json: { error: 'conversation_unavailable' } }));
@@ -209,4 +211,101 @@ test('the page the browser kept alive resumes an interrupted wait without sendin
   });
   await expect(page.locator('.answer-turn')).toHaveCount(1, { timeout: 12_000 }); await expect(field(page)).toHaveValue('Brouillon'); await expect(send(page)).toBeEnabled();
   expect(posts.messages).toBe(1); await fixtureDb(local, 'counts');
+});
+
+const paneTop = (page: Page, selector: string) => page.locator(selector).evaluate(el => {
+  const node = el as unknown as { getBoundingClientRect(): { top: number }; closest(s: string): { getBoundingClientRect(): { top: number } } };
+  return node.getBoundingClientRect().top - node.closest('.reading-pane').getBoundingClientRect().top;
+});
+const scrollPane = (page: Page, top: number) => page.locator('.reading-pane').evaluate((el, value) => { (el as unknown as { scrollTop: number }).scrollTop = value; }, top);
+const paneScroll = (page: Page) => page.locator('.reading-pane').evaluate(el => (el as unknown as { scrollTop: number }).scrollTop);
+async function twoAnswers(page: Page) {
+  await openWithAnswer(page, 'Un passage ?'); await field(page).fill('  Un deuxième passage ?  '); await send(page).click(); await expect(page.locator('.answer-turn')).toHaveCount(2);
+}
+
+test('a reload while editing restores the guide, the reading position, the caret and the scrolled draft', async ({ local, page }) => {
+  await start(local, 'shortMiddle'); await page.setViewportSize({ width: 900, height: 560 });
+  await page.goto(url); await free(page).click(); await field(page).fill('Un passage ?'); await send(page).click(); await expect(page.locator('.answer-turn')).toHaveCount(1);
+  await page.locator('details.guide summary').click();
+  await field(page).fill('Ligne de brouillon\n'.repeat(30));
+  await field(page).evaluate(el => { const area = el as unknown as { setSelectionRange(a: number, b: number): void; scrollTop: number; focus(): void }; area.focus(); area.setSelectionRange(25, 31); area.scrollTop = 60; });
+  await scrollPane(page, 240); const before = await paneTop(page, '.answer-turn'), scroll = await paneScroll(page); expect(scroll).toBe(240);
+  for (let i = 0; i < 2; i++) {
+    await page.reload(); await expect(page.locator('.answer-turn')).toHaveCount(1);
+    await expect.poll(() => paneScroll(page)).toBe(scroll); expect(Math.abs(await paneTop(page, '.answer-turn') - before)).toBeLessThan(1);
+    await expect(page.locator('details.guide')).not.toHaveAttribute('open'); await expect(field(page)).toBeFocused();
+    expect(await field(page).evaluate(el => { const area = el as unknown as { selectionStart: number; selectionEnd: number; scrollTop: number }; return [area.selectionStart, area.selectionEnd, area.scrollTop]; })).toEqual([25, 31, 60]);
+  }
+});
+
+for (const width of [1600, 390]) test(`a reload while inspecting sources reopens them at ${width}px with their rows and focus, from the saved answer only`, async ({ local, page }) => {
+  await start(local, 'middle'); await page.setViewportSize({ width, height: 700 }); const posts = countPosts(page);
+  await twoAnswers(page);
+  const citation = page.locator('.answer-turn').first().locator(width === 390 ? '.file-count' : '.file-token');
+  await citation.click(); const viewer = page.getByRole('dialog', { name: 'Sources du passage' }); await expect(viewer).toBeVisible();
+  const excerpt = await viewer.locator('blockquote').first().innerText(); await viewer.getByRole('button', { name: 'Fermer' }).focus();
+  await viewer.locator('.viewer-files').evaluate(el => { (el as unknown as { scrollTop: number }).scrollTop = 40; });
+  const pane = await paneScroll(page), rows = await viewer.locator('.viewer-files').evaluate(el => (el as unknown as { scrollTop: number }).scrollTop);
+  await page.reload();
+  await expect(viewer).toBeVisible(); await expect(viewer.locator('blockquote').first()).toHaveText(excerpt); await expect(viewer.getByRole('button', { name: 'Fermer' })).toBeFocused();
+  await expect(page.locator('dialog:modal')).toHaveCount(width === 390 ? 1 : 0);
+  expect(await viewer.locator('.viewer-files').evaluate(el => (el as unknown as { scrollTop: number }).scrollTop)).toBe(rows); expect(Math.abs(await paneScroll(page) - pane)).toBeLessThan(2);
+  expect(JSON.stringify(await stored(page))).not.toContain(excerpt.slice(0, 40));
+  await page.keyboard.press('Escape'); await expect(viewer).toHaveCount(0); await expect(citation).toBeFocused();
+  await page.reload(); await expect(page.locator('.answer-turn')).toHaveCount(2); await expect(viewer).toHaveCount(0); await expect(citation).toBeFocused();
+  expect(posts.messages).toBe(2);
+});
+
+test('references that no longer exist fall back to the question, never to the end or to a cached text', async ({ local, page }) => {
+  await start(local, 'middle'); await page.setViewportSize({ width: 900, height: 500 }); await twoAnswers(page);
+  const change = (change: string) => page.evaluate(source => {
+    const target = globalThis as unknown as EventTarget;
+    // After the page wrote its own view while leaving.
+    target.addEventListener('pagehide', () => {
+      const key = 'candidate-copilot.conversation', value = JSON.parse(sessionStorage.getItem(key)!), turn = value.view.anchor?.turn ?? '';
+      if (source === 'block') { value.view.anchor = { turn: value.view.sources.turn, block: 'disparu', offset: 0 }; value.view.sources.block = 'disparu'; }
+      else { value.view.anchor = { turn: `${turn}-disparu`, block: null, offset: 0 }; value.view.focus = { control: 'retry', turn: 'disparu' }; value.view.sources = null; }
+      sessionStorage.setItem(key, JSON.stringify(value));
+    });
+  }, change);
+  await page.locator('.answer-turn').first().locator('.file-token').click(); await expect(page.getByRole('dialog')).toBeVisible();
+  await change('block'); await page.reload(); await expect(page.locator('.answer-turn')).toHaveCount(2);
+  await expect(page.getByRole('dialog')).toHaveCount(0); await expect.poll(async () => Math.abs(await paneTop(page, '.turn-focus >> nth=0'))).toBeLessThan(2);
+  await change('turn'); await page.reload(); await expect(page.locator('.answer-turn')).toHaveCount(2); await expect.poll(() => paneScroll(page)).toBe(0);
+  expect(await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { tagName: string } } }).document.activeElement.tagName)).toBe('BODY');
+});
+
+test('an answer that arrives after a reload changes neither the draft, the caret nor the place being read; a failed read stops the observation', async ({ local, page }) => {
+  await start(local, 'slow'); await page.setViewportSize({ width: 900, height: 500 }); const posts = countPosts(page);
+  await page.goto(url); await free(page).click(); await field(page).fill('Première ?'); await expect(send(page)).toBeEnabled(); await send(page).click();
+  await expect(page.locator('.answer-turn')).toHaveCount(1, { timeout: 8000 });
+  await field(page).fill('Deuxième ?'); await expect(send(page)).toBeEnabled(); await send(page).click(); await page.waitForTimeout(500);
+  await scrollPane(page, 60); await page.reload(); await expect(page.locator('.waiting')).toBeVisible();
+  await field(page).fill('Brouillon en cours'); await field(page).press('Home'); await field(page).press('ArrowRight');
+  await expect(page.locator('.answer-turn')).toHaveCount(2, { timeout: 12_000 });
+  expect(await paneScroll(page)).toBe(60); await expect(field(page)).toBeFocused(); await expect(field(page)).toHaveValue('Brouillon en cours');
+  expect(await field(page).evaluate(el => (el as unknown as { selectionStart: number }).selectionStart)).toBe(1);
+  expect(posts.messages).toBe(2); await counts(local, 1, 2);
+  // A third question is processing; the observation's next read fails.
+  await field(page).fill('Troisième ?'); await expect(send(page)).toBeEnabled(); await send(page).click(); await page.waitForTimeout(500); await page.reload();
+  await expect(page.locator('.waiting')).toBeVisible();
+  let reads = 0; await page.route('**/api/conversations/*', route => { reads++; return route.abort(); });
+  await expect(page.getByRole('button', { name: 'Obtenir la réponse' })).toBeVisible({ timeout: 8000 }); await page.waitForTimeout(3500); expect(reads).toBe(1);
+  await page.unroute('**/api/conversations/*'); await page.getByRole('button', { name: 'Obtenir la réponse' }).click();
+  await expect(page.locator('.answer-turn')).toHaveCount(3, { timeout: 8000 }); await counts(local, 1, 3);
+});
+
+test('sources reopened after a reload never take the focus of a visitor who is writing', async ({ local, page }) => {
+  await start(local, 'middle'); await page.setViewportSize({ width: 1600, height: 700 });
+  await openWithAnswer(page, 'Un passage ?'); const viewer = page.getByRole('dialog', { name: 'Sources du passage' });
+  await page.locator('.file-token').click(); await expect(viewer).toBeVisible(); await field(page).click(); await page.keyboard.type('Bonjour');
+  await page.reload(); await expect(viewer).toBeVisible(); await expect(field(page)).toBeFocused();
+  await page.keyboard.type(' le monde'); await expect(field(page)).toHaveValue('Bonjour le monde');
+  // On a small screen, the sheet that was open stays closed if the visitor started writing meanwhile.
+  await page.setViewportSize({ width: 390, height: 700 }); await expect(page.locator('dialog:modal')).toHaveCount(1); await viewer.getByRole('button', { name: 'Fermer' }).focus();
+  let release!: () => void; const hold = new Promise<void>(r => { release = r; });
+  await page.route('**/api/conversations/*', async route => { await hold; await route.continue(); }, { times: 1 });
+  await page.reload(); await field(page).click(); await page.keyboard.press('End'); await page.keyboard.type(' abc'); release();
+  await expect(page.locator('.answer-turn')).toHaveCount(1); await page.keyboard.type(' def gh');
+  await expect(field(page)).toHaveValue('Bonjour le monde abc def gh'); await expect(viewer).toHaveCount(0);
 });

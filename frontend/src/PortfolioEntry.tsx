@@ -6,6 +6,8 @@ import { canSend, canVerify, capturedQuestion, claim, claimRecovery, claimRetry,
 import { createEntry, currentCatalog, endOpening, observationIntervalMs, observationWindowMs, readConversation, receiveOpening, submitAttempt } from './entry-transport';
 
 import { arrive, clearCapsule, disownCapsule, markDeparture, saveCapsule, stillCurrent } from './session-capsule';
+import { captureView, restoreCaret, restoreFocus, restoreReading } from './reading-position';
+import type { ReadingView } from './reading-view';
 import { AnswerTurn } from './AnswerTurn';
 
 const suggestions = [
@@ -108,7 +110,12 @@ export default function PortfolioEntry() {
   // False once this browser refused to keep the tab's state: a reload cannot continue.
   const [continuity, setContinuity] = useState(true);
   const current = useRef(state);
-  const [viewer, setViewer] = useState<string | null>(null);
+  // Initial value only: the visitor then opens and closes the guide directly.
+  const [guideOpen] = useState(kept?.view?.guide ?? true);
+  const [viewer, setViewer] = useState<string | null>(kept?.view?.sources?.turn ?? null);
+  // The view kept before a reload, until the transcript it refers to is displayed.
+  const awaited = useRef<ReadingView | null>(kept?.view ?? null);
+  const pane = useRef<HTMLDivElement>(null);
   const lifecycle = useRef<AbortController | null>(null);
   const gate = useRef<'landing' | 'renew' | 'locked'>(screen === 'interrupted' ? 'renew' : 'landing');
   // scope: the catalog identity new direct questions are sent under; null until
@@ -125,6 +132,21 @@ export default function PortfolioEntry() {
   const returnLink = useRef<HTMLAnchorElement>(null);
   const focusBeforeDenial = useRef<Element | null>(null);
   const recoveryFocus = useRef<{ requestId: string; anchor: HTMLElement } | null>(null);
+  function currentView(): ReadingView | null {
+    if (!pane.current || !field.current) return awaited.current;
+    const view = captureView(pane.current, field.current);
+    return awaited.current ? { ...awaited.current, guide: view.guide, caret: view.caret } : view;
+  }
+  useLayoutEffect(() => { if (awaited.current && field.current) restoreCaret(field.current, awaited.current); }, []);
+  useLayoutEffect(() => {
+    const view = awaited.current;
+    if (!view || state.unread || !pane.current) return;
+    awaited.current = null;
+    if (state.authority.kind === 'access') return;
+    restoreReading(pane.current, view);
+    // The sources reopen just after this layout.
+    requestAnimationFrame(() => { if (pane.current) restoreFocus(pane.current, view.focus); });
+  }, [state.unread]);
   useLayoutEffect(() => {
     const previous = focusBeforeDenial.current;
     if (previous && !previous.isConnected && document.activeElement === document.body) returnLink.current?.focus({ preventScroll: true });
@@ -160,7 +182,7 @@ export default function PortfolioEntry() {
     if ((next.authority.kind === 'stale' || next.authority.kind === 'scope') && session.current) session.current.scope = null;
     current.current = next; render(next);
     // Before anything else happens, in particular before the POST of a claimed question.
-    if (session.current) setContinuity(saveCapsule({ access: session.current.access, ...next }));
+    if (session.current) setContinuity(saveCapsule({ access: session.current.access, ...next, view: currentView() }));
   }
   // The conversation of this tab, after a reload or a return to the live page.
   function reopen(access: CreatedConversation, next: ComposerState) {
@@ -182,7 +204,10 @@ export default function PortfolioEntry() {
     };
     const leave = () => {
       // An open conversation may come back: its requests stop, its state stays.
-      if (session.current) { endOpening(lifecycle); markDeparture(); return; }
+      if (session.current) {
+        endOpening(lifecycle); saveCapsule({ access: session.current.access, ...current.current, view: currentView() }); markDeparture();
+        return;
+      }
       const wasOpen = lifecycle.current !== null;
       stop();
       if (wasOpen && !readLimit()) {
@@ -193,7 +218,11 @@ export default function PortfolioEntry() {
     window.addEventListener('pagehide', leave); window.addEventListener('pageshow', back);
     return () => { stop(); window.removeEventListener('pagehide', leave); window.removeEventListener('pageshow', back); };
   }, []);
+  const continued = useRef(!!kept);
   useEffect(() => {
+    // After a reload, focus goes back to where it was, not to the title.
+    if (screen === 'conversation' && continued.current) return;
+    continued.current = false;
     if (screen !== 'landing' && screen !== 'creating') heading.current?.focus();
   }, [screen]);
 
@@ -237,6 +266,7 @@ export default function PortfolioEntry() {
         if (Date.now() >= end) break;
         await refresh(owner, signal);
         if (!live(owner, signal) || !observedWaiting(attempt)) return;
+        if (current.current.authority.kind === 'unverified') break; // A failed read ends the observation.
       }
       update(observationEnded(current.current));
     } finally { observing.current = false; }
@@ -347,7 +377,7 @@ export default function PortfolioEntry() {
     return blocked ? availabilityText(state.authority) : undefined;
   }
   const verifiable = !!session.current && canVerify(state);
-  const footer = <footer><a href="/?diagnostic">Diagnostic technique local</a></footer>;
+  const footer = <footer><a href="/?diagnostic" data-control="diagnostic">Diagnostic technique local</a></footer>;
   return <main className={screen === 'conversation' ? 'conversation' : 'landing'}>
     {screen === 'landing' || screen === 'creating' ? <>
       <p className="meta">Version locale de développement</p>
@@ -362,12 +392,12 @@ export default function PortfolioEntry() {
       </section>
       {screen === 'creating' && <p role="status">Ouverture de la conversation…</p>}
     </> : screen === 'conversation' ? <>
-      <div className="reading-pane">
+      <div className="reading-pane" ref={pane}>
         <header className="identity"><span className="badge" aria-hidden="true">BC</span><div>
           <h1 tabIndex={-1} ref={heading}>BC — nom non renseigné</h1>
           <p>Fonction non renseignée</p><p className="meta">Lieu non renseigné</p>
         </div></header>
-        <details className="guide" open><summary>Quelques repères</summary>
+        <details className="guide" open={guideOpen}><summary data-control="guide">Quelques repères</summary>
           <p>Vous pouvez préciser votre contexte ou interroger directement les documents fictifs. Ne partagez pas de mots de passe, de clés API, de journaux confidentiels ni de données personnelles sensibles. Le traitement, lorsqu’il est disponible, est simulé ici, sans fournisseur externe.</p>
         </details>
         <TrustNotice />
@@ -375,15 +405,16 @@ export default function PortfolioEntry() {
           const mine = pending?.body.requestId === requestId, result = row?.status === 'completed' ? row.result : undefined;
           const obtainable = mine ? state.phase === 'unknown' && !state.unread : !pending && row?.status === 'interrupted';
           const refused = notice?.kind === 'refused' && notice.requestId === requestId ? notice.reason : undefined;
-          return <div key={requestId} className="turn-focus" tabIndex={-1}>
+          return <div key={requestId} className="turn-focus" data-turn={requestId} data-control="turn" tabIndex={-1}>
             {result ? <AnswerTurn question={question} result={result}
               headingId={`answer-${requestId}`} viewerAllowed={viewer === requestId} onOpenViewer={() => setViewer(requestId)}
+              reopen={kept?.view?.sources?.turn === requestId && continued.current ? kept.view.sources : undefined}
               retry={{ activate: () => void retry(requestId), blocked: retryReason({ question, result }) }} /> :
             <article className="pending-turn" aria-label="Question envoyée, résultat non confirmé">
               <p className="sent-question">{question}</p>
               {row?.status === 'interrupted' && !mine && <span>Traitement interrompu</span>}
               {mine && waiting(state) && <span aria-hidden="true" className="waiting"><span className="assistant-badge">Assistant</span> ••• </span>}
-              {obtainable && <button type="button" className="obtain" aria-label="Obtenir la réponse"
+              {obtainable && <button type="button" className="obtain" data-control="obtain" aria-label="Obtenir la réponse"
                 onKeyDown={suppressRepeatedEnter} onClick={event => void obtain(requestId, event.currentTarget)}>↻</button>}
             </article>}
             {refused && <p className="meta turn-notice">{refusalText(state, requestId, refused)}</p>}
@@ -392,27 +423,27 @@ export default function PortfolioEntry() {
         <section className="receipt" aria-label="État de la conversation" tabIndex={-1}>
           <p role="status" className={waiting(state) ? 'visually-hidden' : undefined}>{statusText(state)}</p>
           {!continuity && <p className="meta">Ce navigateur ne permet pas de garder cette conversation en cas de rechargement : recharger la page obligerait à en créer une nouvelle.</p>}
-          {verifiable && <button ref={verifyButton} type="button" onKeyDown={suppressRepeatedEnter} onClick={() => void verifyAgain()}>Vérifier à nouveau</button>}
+          {verifiable && <button ref={verifyButton} type="button" data-control="verify" onKeyDown={suppressRepeatedEnter} onClick={() => void verifyAgain()}>Vérifier à nouveau</button>}
         </section>
         {state.authority.kind === 'access' && <a ref={returnLink} href="/">Retour à l’entrée sans créer de conversation</a>}
         {rejected && <section ref={refusalCard} className="card rejected" aria-label="Question non admise"><h2>Question non admise</h2>
           <p>{rejected.attempt.body.question}</p>
           {rejected.reason.kind === 'invalid' && <p>Le service a refusé cette question en raison de sa longueur ({countQuestionCharacters(rejected.attempt.body.question)} caractères).</p>}
           <p>{state.text !== '' ? 'Votre brouillon est conservé. Pour restaurer cette question, videz d’abord le champ.' : 'Vous pouvez restaurer cette question dans le champ vide.'}</p>
-          <button type="button" disabled={state.text !== ''} onClick={() => resolve(rejected.attempt, 'restore')}>Restaurer la question</button>{' '}
-          <button type="button" onClick={() => resolve(rejected.attempt, 'discard')}>Écarter la question non admise</button>
+          <button type="button" data-control="restore" disabled={state.text !== ''} onClick={() => resolve(rejected.attempt, 'restore')}>Restaurer la question</button>{' '}
+          <button type="button" data-control="discard" onClick={() => resolve(rejected.attempt, 'discard')}>Écarter la question non admise</button>
         </section>}
         {footer}
       </div>
       <form className="composer" onSubmit={event => { event.preventDefault(); void send(); }}>
         <label htmlFor="question">{!items.length ? 'Votre première question' : 'Votre prochaine question'}</label>
-        {latest && <button type="button" className="read-latest" onClick={() => document.getElementById(`answer-${latest.requestId}`)?.focus()}>Lire le dernier résultat</button>}
-        <textarea ref={field} id="question" value={state.text} required readOnly={!session.current || opening}
+        {latest && <button type="button" className="read-latest" data-control="read-latest" onClick={() => document.getElementById(`answer-${latest.requestId}`)?.focus()}>Lire le dernier résultat</button>}
+        <textarea ref={field} id="question" data-control="question" value={state.text} required readOnly={!session.current || opening}
           aria-invalid={!!state.text && !!problem} aria-describedby={problem ? "count input-guidance" : "count"} rows={3}
           onChange={event => update(editDraft(current.current, event.currentTarget.value))} />
         {problem && <p id="input-guidance">{problem}</p>}
         <div><span className="meta" id="count">{countQuestionCharacters(state.text)} / {max} caractères{sendHint && <small className="send-hint">{sendHint}</small>}</span>
-          <button ref={sendButton} disabled={!canSend(state)}>{rejected ? 'Écarter l’essai précédent et envoyer' : 'Envoyer'}</button></div>
+          <button ref={sendButton} data-control="send" disabled={!canSend(state)}>{rejected ? 'Écarter l’essai précédent et envoyer' : 'Envoyer'}</button></div>
       </form>
     </> : <>
       <h1 ref={heading} tabIndex={-1}>{screen === 'limited' ? 'Limite de création atteinte' : 'Accès à la conversation'}</h1>

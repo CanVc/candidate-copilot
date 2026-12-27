@@ -71,3 +71,11 @@
 - source_spec: `docs/_bmad-output/implementation-artifacts/spec-2-20-preserve-same-tab-continuity-without-cross-visit-identity.md`
   summary: Back then Forward between two conversations of the same tab starts fresh when the browser did not keep the pages alive (low).
   evidence: Both arrivals are new `back_forward` documents, which Runtime Contracts §5 requires to start fresh. Kept as specified.
+
+- source_spec: `docs/_bmad-output/implementation-artifacts/spec-2-21-restore-reading-state-and-observe-reloaded-work-without-resubmission.md`
+  summary: After a reload at another width, a very long passage is found again but not the same line (low).
+  evidence: The kept offset is in pixels within the passage. The right passage stays displayed; no exact geometry is required.
+
+- source_spec: `docs/_bmad-output/implementation-artifacts/spec-2-21-restore-reading-state-and-observe-reloaded-work-without-resubmission.md`
+  summary: Narrowing the window while writing with the sources panel open turns it into a modal sheet that takes the focus of the draft (low, present before 2.21).
+  evidence: Reproduced by resizing during typing. The draft is intact; closing the sheet returns to the citation, not to the draft.

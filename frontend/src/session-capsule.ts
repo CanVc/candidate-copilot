@@ -1,13 +1,15 @@
 import { credentials, exact, globalScope, object, validDate } from './entry-transport';
 import { publicString } from '../../src/shared/public-catalog';
 import type { Attempt, ComposerState, DirectAttempt, Rejection } from './composer-state';
+import { isReadingView, type ReadingView } from './reading-view';
 import type { CreatedConversation } from '../../src/shared/conversation';
 
 // What this tab keeps so that a reload continues its conversation: access, the
-// exact pending request, one rejected question and the draft. Never an answer,
+// exact pending request, one rejected question, the draft and where the visitor
+// was reading (references only). Never an answer,
 // an excerpt or the transcript: those are read again from the server.
-export type Capsule = Pick<ComposerState, 'pending' | 'rejected' | 'text' | 'revision' | 'refusedLength'> & { access: CreatedConversation };
-const version = 1;
+export type Capsule = Pick<ComposerState, 'pending' | 'rejected' | 'text' | 'revision' | 'refusedLength'> & { access: CreatedConversation; view: ReadingView | null };
+const version = 2;
 const capsuleKey = 'candidate-copilot.conversation', departureKey = 'candidate-copilot.departure';
 
 const hex = (value: unknown, length: RegExp): value is string => typeof value === 'string' && length.test(value);
@@ -36,20 +38,20 @@ function decodeRejected(value: unknown, conversationId: string): { attempt: Dire
   if (!exact(reason, ['kind']) && !(reason.kind === 'processor' && exact(reason, ['kind', 'resumeAt']) && validDate(reason.resumeAt))) return null;
   return { attempt, reason: reason as Rejection };
 }
-export function encodeCapsule({ access, pending, rejected, text, revision, refusedLength }: Capsule): string {
-  return JSON.stringify({ version, access, pending, rejected, text, revision, refusedLength });
+export function encodeCapsule({ access, pending, rejected, text, revision, refusedLength, view }: Capsule): string {
+  return JSON.stringify({ version, access, pending, rejected, text, revision, refusedLength, view });
 }
-// Anything unexpected invalidates the whole capsule: never a partial restoration.
+// Anything unexpected in the conversation's state invalidates it all: never a partial one.
 export function decodeCapsule(raw: string | null): Capsule | null {
   let value: unknown;
   try { value = JSON.parse(raw ?? 'null'); } catch { return null; }
-  if (!object(value) || !exact(value, ['version', 'access', 'pending', 'rejected', 'text', 'revision', 'refusedLength']) || value.version !== version ||
+  if (!object(value) || !exact(value, ['version', 'access', 'pending', 'rejected', 'text', 'revision', 'refusedLength', 'view']) || value.version !== version ||
       !credentials(value.access) || typeof value.text !== 'string' || !integer(value.revision, 0) || (value.refusedLength !== null && !integer(value.refusedLength, 1))) return null;
-  const { access, text, revision, refusedLength } = value;
+  const { access, text, revision, refusedLength, view } = value;
   const pending = value.pending === null ? null : decodeAttempt(value.pending, access.conversationId);
   const rejected = value.rejected === null ? null : decodeRejected(value.rejected, access.conversationId);
   if ((value.pending !== null && !pending) || (value.rejected !== null && !rejected)) return null;
-  return { access, pending, rejected, text, revision, refusedLength };
+  return { access, pending, rejected, text, revision, refusedLength, view: isReadingView(view) ? view : null }; // Losing the place never loses the conversation.
 }
 
 // A reload, and only a reload, continues the conversation. sessionStorage is also
