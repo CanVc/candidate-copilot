@@ -57,12 +57,20 @@ export interface ComposerState {
   lastRejection: { restoredAtRevision: number | null } | null;
   refusedLength: number | null;
   notice: Notice | null;
+  // After a reload, until the first successful read: the transcript has not been
+  // read back yet, so nothing can be sent, not even « Obtenir la réponse ».
+  unread: boolean;
 }
 export type View = { rows: TranscriptRow[]; authority: Block | { kind: 'ready' } };
 export type Refused = { attempt: DirectAttempt; previousRefusedLength: number | null };
 
 export const emptyComposer = (text = ''): ComposerState => ({ authority: { kind: 'checking' }, text, revision: 0, rows: [],
-  pending: null, phase: 'sending', rejected: null, lastRejection: null, refusedLength: null, notice: null });
+  pending: null, phase: 'sending', rejected: null, lastRejection: null, refusedLength: null, notice: null, unread: false });
+// The same tab after a reload: only what it kept, whose fate the server must first tell.
+export const restoredComposer = ({ pending, rejected, text, revision, refusedLength }: Pick<ComposerState, 'pending' | 'rejected' | 'text' | 'revision' | 'refusedLength'>): ComposerState =>
+  ({ ...emptyComposer(text), pending, phase: 'unknown', rejected, revision, refusedLength, unread: true });
+// The same live page, brought back after its requests were abandoned.
+export const resumedComposer = (state: ComposerState): ComposerState => ({ ...state, phase: state.pending ? 'unknown' : state.phase, authority: { kind: 'checking' } });
 export const editDraft = (state: ComposerState, text: string): ComposerState => ({ ...state, text, revision: state.revision + 1 });
 export function inputProblem({ text, refusedLength }: Pick<ComposerState, 'text' | 'refusedLength'>, required = true) {
   const length = countQuestionCharacters(text);
@@ -74,9 +82,10 @@ export function inputProblem({ text, refusedLength }: Pick<ComposerState, 'text'
 export const canSend = (state: ComposerState) => state.authority.kind === 'ready' && !state.pending && !inputProblem(state);
 export const waiting = (state: Pick<ComposerState, 'pending' | 'phase'>) => !!state.pending && state.phase !== 'unknown';
 // Every block that can lift offers « Vérifier à nouveau » (a read, never a send).
-// Only a reached question limit and a lost access are final.
+// Only a reached question limit and a lost access are final. A pending question is
+// recovered by « Obtenir la réponse » instead, once the transcript has been read.
 const liftable: ReadonlyArray<Authority['kind']> = ['busy', 'unverified', 'processor', 'scope', 'stale'];
-export const canVerify = (state: Pick<ComposerState, 'pending' | 'authority'>) => !state.pending && liftable.includes(state.authority.kind);
+export const canVerify = (state: Pick<ComposerState, 'pending' | 'authority' | 'unread'>) => (!state.pending || state.unread) && liftable.includes(state.authority.kind);
 export const completedTurns = (rows: readonly TranscriptRow[]): ReceivedTurn[] =>
   rows.flatMap(row => row.result ? [{ question: row.question, ...(row.createdAt !== undefined && { createdAt: row.createdAt }), result: row.result }] : []);
 const matchesRow = (attempt: Attempt, row: TranscriptRow) => row.question === capturedQuestion(attempt) && matchesAttemptResult(attempt, row);
@@ -113,7 +122,7 @@ export function claimRetry(state: ComposerState, conversationId: string, retryOf
 // « Obtenir la réponse »: the pending request whose fate is unknown, or an
 // interrupted row when nothing is pending. One activation, one POST.
 export function claimRecovery(state: ComposerState, conversationId: string, requestId: string): ComposerState {
-  if (state.authority.kind === 'access') return state;
+  if (state.authority.kind === 'access' || state.unread) return state;
   const { pending } = state;
   if (pending) return pending.body.requestId === requestId && state.phase === 'unknown' ? { ...state, phase: 'sending', notice: null } : state;
   const row = state.rows.find(r => r.requestId === requestId);
@@ -176,6 +185,7 @@ const sameRow = (old: TranscriptRow, row: TranscriptRow) => old.requestId === ro
 // never sent is evidence, never local history or permission to send.
 export function mergeRead(state: ComposerState, view: View, refused?: Refused): ComposerState {
   const unverified: ComposerState = { ...state, authority: { kind: 'unverified' } };
+  if (state.unread) return adoptTranscript(state, view, unverified);
   const known = state.rows, { rows } = view;
   if (rows.length < known.length || !known.every((old, i) => sameRow(old, rows[i]!)) || !coherentHistory([], rows)) return unverified;
   const suffix = rows.slice(known.length);
@@ -194,6 +204,15 @@ export function mergeRead(state: ComposerState, view: View, refused?: Refused): 
     return reconcilePending({ ...state, rows: rows.slice(0, known.length), authority: view.authority.kind === 'ready' ? { kind: 'unverified' } : view.authority });
   }
   return reconcilePending({ ...state, rows, authority: view.authority });
+}
+// First read after a reload: the server's transcript is the conversation. A question
+// kept as not admitted but found there was admitted after all; the draft stays.
+function adoptTranscript(state: ComposerState, { rows, authority }: View, unverified: ComposerState): ComposerState {
+  const { pending, rejected } = state;
+  const kept = (attempt: Attempt | undefined | null) => attempt && rows.find(row => row.requestId === attempt.body.requestId);
+  const own = kept(pending), admitted = kept(rejected?.attempt);
+  if (!coherentHistory([], rows) || (own && !matchesRow(pending!, own)) || (admitted && !matchesRow(rejected!.attempt, admitted))) return unverified;
+  return reconcilePending({ ...state, unread: false, rows, authority, rejected: admitted ? null : rejected });
 }
 function reconcilePending(state: ComposerState): ComposerState {
   const { pending } = state;

@@ -14,10 +14,10 @@ const shortWait = 4500;
 export const observationIntervalMs = 3000;
 export const observationWindowMs = 45_000;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-function object(value: unknown): value is Record<string, unknown> {
+export function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
-function credentials(value: unknown): value is CreatedConversation {
+export function credentials(value: unknown): value is CreatedConversation {
   return object(value) && Object.keys(value).length === 2 && typeof value.conversationId === 'string' &&
     uuid.test(value.conversationId) && typeof value.sessionToken === 'string' && /^[0-9a-f]{64}$/.test(value.sessionToken);
 }
@@ -59,10 +59,10 @@ export async function createEntry(signal: AbortSignal): Promise<Creation> {
   return { kind: 'uncertain' };
 }
 const auth = (access: CreatedConversation) => ({ Authorization: `Bearer ${access.sessionToken}` });
-function exact(value: Record<string, unknown>, keys: string[]) {
+export function exact(value: Record<string, unknown>, keys: string[]) {
   return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
-function validDate(value: unknown): value is string {
+export function validDate(value: unknown): value is string {
   return typeof value === 'string' && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 }
 function processor(value: Record<string, unknown>, keys: string[]): Block | null {
@@ -71,7 +71,7 @@ function processor(value: Record<string, unknown>, keys: string[]): Block | null
   return null;
 }
 const denied = (status: number, body: unknown) => status === 401 && object(body) && exact(body, ['error']) && body.error === 'conversation_unavailable';
-function globalScope(value: unknown): value is SubmittedScope {
+export function globalScope(value: unknown): value is SubmittedScope {
   return object(value) && exact(value, ['version', 'mode', 'catalogRevision', 'catalogHash', 'resources', 'eligibleDocumentIds']) &&
     value.version === 1 && value.mode === 'global_public' && !!fullRevision(value.catalogRevision) &&
     typeof value.catalogHash === 'string' && /^[a-f0-9]{64}$/.test(value.catalogHash) &&

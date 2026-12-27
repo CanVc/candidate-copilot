@@ -1,8 +1,9 @@
 import { expect, it } from 'vitest';
-import { canSend, canVerify, claim, claimRecovery, claimRetry, editDraft, emptyComposer, inputProblem, isRetry, mergeRead, observationEnded, settle,
+import { canSend, canVerify, claim, claimRecovery, claimRetry, editDraft, emptyComposer, inputProblem, isRetry, mergeRead, observationEnded, restoredComposer, settle,
   type Attempt, type ComposerState, type Rejection, type Submission, type TranscriptRow } from '../../frontend/src/composer-state';
 import { completeResult, controlledFailure, isRetryableFailure, type ConversationResult } from '../../src/shared/conversation-result';
 import type { AdmittedMessage, SubmittedScope } from '../../src/shared/conversation-admission';
+import { decodeCapsule, encodeCapsule } from '../../frontend/src/session-capsule';
 import { jcs } from '../../src/shared/public-catalog';
 
 // Random interleavings of visitor gestures, lost or delayed POSTs and reads,
@@ -15,10 +16,13 @@ import { jcs } from '../../src/shared/public-catalog';
 //   4. nothing is left waiting without a way forward, and once the network and
 //      the service recover, the visitor's own gestures lead to a successful send;
 //   5. a request the visitor was told was refused is never admitted afterwards;
-//   6. only requests this page sent are displayed, and a row it never sent never permits a send.
+//   6. only requests this page sent are displayed, and a row it never sent never permits a send
+//      (a reload adopts the server's transcript as a whole);
+//   7. a reload sends nothing and loses neither the draft nor the pending question.
 const conversationId = '11111111-1111-4111-8111-111111111111';
 const scopeOf = (n: number): SubmittedScope => ({ version: 1, mode: 'global_public', catalogRevision: String(n).repeat(40),
   catalogHash: String(n + 1).repeat(64), resources: [], eligibleDocumentIds: ['doc'] });
+const identityOf = (n: number) => { const { catalogRevision, catalogHash } = scopeOf(n); return { catalogRevision, catalogHash }; };
 type Answer = { ok: ConversationResult } | { error: string; reason?: string } | { admitted: true };
 
 function prng(seed: number) {
@@ -112,6 +116,8 @@ function run(seed: number, steps: number) {
   // scope): cleared when the server reports it stale or unavailable, read again
   // before the next conversation read, and required for « Envoyer ».
   let scope: number | null = server.catalog;
+  const access = { conversationId, sessionToken: 'a'.repeat(64) };
+  let reloads = 0, resumed = 0;
   const forgetStaleScope = () => { if (state.authority.kind === 'stale' || state.authority.kind === 'scope') scope = null; };
   let rescoped = 0;
   // Reads in flight: served (snapshot taken) at one step, received at a later one.
@@ -119,7 +125,7 @@ function run(seed: number, steps: number) {
   let observing = false;
   // A POST the browser stopped waiting for, still able to reach the server later.
   const ghosts: Array<{ attempt: Attempt; action: 'submit' | 'obtain' }> = [];
-  const posts: Array<{ attempt: Attempt; action: 'submit' | 'obtain'; stage: 'network' | 'server' | 'answered'; answer?: Answer | 'lost' | undefined }> = [];
+  const posts: Array<{ attempt: Attempt; action: 'submit' | 'obtain'; stage: 'network' | 'server' | 'answered'; answer?: Answer | 'lost' | undefined; gone?: boolean }> = [];
   const displayed = new Map<string, string>();
   const refusedForever = new Set<string>();
   const sentQuestions = new Set<string>();
@@ -155,7 +161,7 @@ function run(seed: number, steps: number) {
   };
   const process = (outcome: 'answer' | 'failure' | 'interrupt', loss: number) => {
     const id = server.lease!, answer = server.finish(id, outcome);
-    for (const post of posts.filter(p => p.stage === 'server' && p.attempt.body.requestId === id)) { post.stage = 'answered'; post.answer = random() < loss ? 'lost' : answer; }
+    for (const post of posts.filter(p => p.stage === 'server' && p.attempt.body.requestId === id)) { post.stage = 'answered'; post.answer = post.gone ? undefined : random() < loss ? 'lost' : answer; }
   };
   // Without a catalog the page reads it first; it is kept even if the conversation read then fails.
   const serve = (read: typeof reads[number], loss: number) => {
@@ -165,8 +171,10 @@ function run(seed: number, steps: number) {
   const receive = (read: typeof reads[number], loss: number) => {
     reads.splice(reads.indexOf(read), 1);
     // A lost read leaves the send unverified. Refusal contradictions are unit-tested.
-    const lost = random() < loss;
+    const lost = random() < loss, unread = state.unread;
     state = lost ? { ...state, authority: { kind: 'unverified' } } : mergeRead(state, read.snapshot!);
+    // The first read after a reload takes the whole transcript, whoever wrote it.
+    if (unread && !state.unread) for (const row of state.rows) foreignIds.delete(row.requestId);
     // « Envoyer » needs a catalog: readiness without one is not readiness.
     if (state.authority.kind === 'ready' && scope === null) state = { ...state, authority: { kind: 'unverified' } };
     forgetStaleScope();
@@ -189,15 +197,16 @@ function run(seed: number, steps: number) {
         if (seen !== undefined && seen !== now) fail(`result ${row.requestId} changed`);
         displayed.set(row.requestId, now);
       }
-      for (const id of displayed.keys()) if (!state.rows.some(row => row.requestId === id && row.result)) fail(`result ${id} disappeared`);
+      // After a reload, the transcript is displayed again once read.
+      if (!state.unread) for (const id of displayed.keys()) if (!state.rows.some(row => row.requestId === id && row.result)) fail(`result ${id} disappeared`);
       // Every displayed row exists on the server with the same identity.
       for (const row of state.rows) if (server.messages.get(row.requestId)?.message.messageId !== row.messageId) fail(`row ${row.requestId} is not on the server`);
       // 4. Nothing waits without a way forward.
-      const inFlight = (attempt: Attempt) => posts.some(p => p.attempt === attempt && (p.stage !== 'answered' || p.answer !== undefined));
+      const inFlight = (attempt: Attempt) => posts.some(p => p.attempt === attempt && (!p.gone && (p.stage !== 'answered' || p.answer !== undefined)));
       if (state.pending && state.phase === 'sending' && !inFlight(state.pending)) fail('sending with no POST in flight');
       if (state.pending && state.phase === 'waiting' && !observing) fail('waiting with no observation');
       if (!state.pending && state.authority.kind === 'checking' && !reads.length) fail('checking with no read in flight');
-      if (state.pending && state.phase === 'unknown' && !claimRecovery(state, conversationId, state.pending.body.requestId).pending) fail('unknown with no « Obtenir la réponse »');
+      if (state.pending && state.phase === 'unknown' && !(state.unread && (reads.length || canVerify(state))) && !claimRecovery(state, conversationId, state.pending.body.requestId).pending) fail('unknown with no « Obtenir la réponse »');
       if (!state.pending && state.authority.kind === 'ready' && !inputProblem({ ...state, text: 'Question ?' }) && state.text === 'Question ?' && !canSend(state)) fail('ready but cannot send');
       if (state.authority.kind === 'ready' && scope === null) fail('ready without a catalog to send under');
       if (!state.pending && !canVerify(state) && !['ready', 'checking', 'limit'].includes(state.authority.kind)) fail(`${state.authority.kind} with no way forward`);
@@ -212,10 +221,10 @@ function run(seed: number, steps: number) {
     const actions: Array<[string, () => void]> = [];
     const postsBefore = posts.length;
     actions.push(['edit', () => { state = editDraft(state, pick(['Question A ?', 'Question B ?', '', 'Autre brouillon'])); }]);
-    if (canSend(state) && scope !== null) actions.push(['send', () => gesture('send', claim(state, conversationId, scopeOf(scope!)), 'submit')]);
+    if (canSend(state) && scope !== null) actions.push(['send', () => gesture('send', claim(state, conversationId, identityOf(scope!)), 'submit')]);
     const failed = state.rows.filter(row => row.result && isRetryableFailure(row.result));
     if (failed.length) actions.push(['retry', () => gesture('retry', claimRetry(state, conversationId, pick(failed).requestId), 'submit')]);
-    const obtainable = state.pending ? (state.phase === 'unknown' ? [state.pending.body.requestId] : []) : state.rows.filter(r => r.status === 'interrupted').map(r => r.requestId);
+    const obtainable = state.unread ? [] : state.pending ? (state.phase === 'unknown' ? [state.pending.body.requestId] : []) : state.rows.filter(r => r.status === 'interrupted').map(r => r.requestId);
     if (obtainable.length && !reads.length) actions.push(['obtain', () => gesture('obtain', claimRecovery(state, conversationId, pick(obtainable)), 'obtain')]);
     if (canVerify(state) && !reads.length) actions.push(['verify', () => { reads.push({}); }]);
     const inNetwork = pendingPost.filter(p => p.stage === 'network');
@@ -241,6 +250,19 @@ function run(seed: number, steps: number) {
       const id = `foreign-${step}`, foreign = { conversationId, revision: 0, body: { requestId: id, question: 'Question étrangère', selection: { ...scopeOf(server.catalog), resourceIds: [] as [] } } };
       foreignIds.add(id); server.handle(foreign, 'submit');
     }]);
+    // The page is reloaded: its requests are abandoned (some still reach the server), its reads forgotten.
+    if (random() < .06) actions.push(['reload', () => {
+      for (const post of posts) {
+        if (post.stage === 'network' && random() < .5) ghosts.push({ attempt: post.attempt, action: post.action });
+        if (post.stage !== 'server') post.stage = 'answered';
+        post.answer = undefined; post.gone = true;
+      }
+      const before = state, kept = decodeCapsule(encodeCapsule({ access, ...state }));
+      if (!kept) return fail('the kept state is not readable');
+      state = restoredComposer(kept); scope = null; observing = false; reads.splice(0); reads.push({}); reloads++;
+      if (state.pending) resumed++;
+      if (state.text !== before.text || jcs(state.pending) !== jcs(before.pending) || jcs(state.rejected) !== jcs(before.rejected)) fail('the reload lost something');
+    }]);
     actions.push(['processor', () => { server.processorUp = random() < .8; }]);
     const [name, act] = pick(actions);
     trace.push(`${step} ${name} → pending=${state.pending?.body.requestId.slice(0, 6) ?? '-'}:${state.phase} authority=${state.authority.kind} rows=${state.rows.map(r => r.status[0]).join('')}`);
@@ -265,11 +287,11 @@ function run(seed: number, steps: number) {
     else if (answered) respond(answered);
     else if (reads.length) { const read = reads[0]!; if (!read.snapshot) serve(read, 0); receive(read, 0); }
     else if (state.pending && state.phase === 'waiting') { observing = true; reads.push({}); }
-    else if (state.pending && state.phase === 'unknown') gesture('obtain', claimRecovery(state, conversationId, state.pending.body.requestId), 'obtain');
+    else if (state.pending && state.phase === 'unknown' && !state.unread) gesture('obtain', claimRecovery(state, conversationId, state.pending.body.requestId), 'obtain');
     else if (canVerify(state)) reads.push({});
     else if (!state.pending && scope !== null && canSend(editDraft(state, 'Question finale ?'))) {
       state = editDraft(state, 'Question finale ?');
-      gesture('send', claim(state, conversationId, scopeOf(scope)), 'submit');
+      gesture('send', claim(state, conversationId, identityOf(scope)), 'submit');
       final = state.pending!.body.requestId;
     } else break;
     trace.push(`recovery ${recovery} → pending=${state.pending?.body.requestId.slice(0, 6) ?? '-'}:${state.phase} authority=${state.authority.kind}`);
@@ -281,11 +303,11 @@ function run(seed: number, steps: number) {
   if (!answeredFinal && state.authority.kind !== 'limit' && !foreignBlock) fail(`no way forward after recovery: pending=${state.pending ? state.phase : '-'} authority=${state.authority.kind}`);
   return { posts: posts.length, obtains: posts.filter(p => p.action === 'obtain').length, retries: posts.filter(p => isRetry(p.attempt)).length,
     closures: server.closed.size, recovered: posts.filter(p => p.action === 'obtain' && server.messages.get(p.attempt.body.requestId)?.status === 'completed').length,
-    results: displayed.size, admitted: server.order.length, rescoped, finals: answeredFinal ? 1 : 0, limits: answeredFinal ? 0 : 1 };
+    results: displayed.size, admitted: server.order.length, rescoped, finals: answeredFinal ? 1 : 0, limits: answeredFinal ? 0 : 1, reloads, resumed };
 }
 
 it('holds the conversation invariants over random interleavings of gestures, network losses, reads and server outcomes', () => {
-  const total = { posts: 0, obtains: 0, retries: 0, closures: 0, recovered: 0, results: 0, admitted: 0, rescoped: 0, finals: 0, limits: 0 };
+  const total = { posts: 0, obtains: 0, retries: 0, closures: 0, recovered: 0, results: 0, admitted: 0, rescoped: 0, finals: 0, limits: 0, reloads: 0, resumed: 0 };
   for (let seed = 1; seed <= 1500; seed++) {
     const summary = run(seed, 120);
     for (const key of Object.keys(total) as Array<keyof typeof total>) total[key] += summary[key];
@@ -296,4 +318,5 @@ it('holds the conversation invariants over random interleavings of gestures, net
   expect(total.closures).toBeGreaterThan(300); expect(total.results).toBeGreaterThan(900);
   // Blocks were lifted by reading the current catalog, and most runs end with a new answered question.
   expect(total.rescoped).toBeGreaterThan(300); expect(total.finals).toBeGreaterThan(total.limits);
+  expect(total.reloads).toBeGreaterThan(1500); expect(total.resumed).toBeGreaterThan(500);
 });

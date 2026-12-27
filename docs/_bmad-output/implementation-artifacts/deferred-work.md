@@ -63,3 +63,11 @@
 - source_spec: `docs/_bmad-output/implementation-artifacts/spec-2-8-commit-complete-results-atomically-and-replay-them-faithfully.md`
   summary: Measure canonical graph reconstruction and repeated authenticated preflight read costs (medium, unverified).
   evidence: R2-B5/B6 identify repeated per-block filtering of snapshot edges and multiple auth/history reads on new POST. No current bounded-conversation CPU/latency/D1 limit failure was demonstrated. Benchmark representative maximum graphs and query timings before grouping edges or reusing preflight state; preserve canonical order, authentication-before-body/replay and atomic race guards.
+
+- source_spec: `docs/_bmad-output/implementation-artifacts/spec-2-20-preserve-same-tab-continuity-without-cross-visit-identity.md`
+  summary: A reload attempted while the service is unreachable loses the draft and the conversation access (medium, owner decision).
+  evidence: Reproduced in Chromium. After the browser's error page, the successful reload is reported as `navigate`, like a new visit; history state, entry key and history length do not separate the two safely. An explicit « Reprendre la conversation » choice at the entry would avoid guessing, but shows that a conversation existed; BC decides.
+
+- source_spec: `docs/_bmad-output/implementation-artifacts/spec-2-20-preserve-same-tab-continuity-without-cross-visit-identity.md`
+  summary: Back then Forward between two conversations of the same tab starts fresh when the browser did not keep the pages alive (low).
+  evidence: Both arrivals are new `back_forward` documents, which Runtime Contracts §5 requires to start fresh. Kept as specified.

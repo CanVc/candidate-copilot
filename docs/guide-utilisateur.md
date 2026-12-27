@@ -38,7 +38,7 @@ Une réponse partielle, un refus ou une demande de précision ne constitue pas u
 
 ## Rafraîchissement et confidentialité
 
-Un rafraîchissement dans le même onglet conserve la continuité, sans renvoyer votre question. Une nouvelle visite démarre une nouvelle conversation, sans restaurer l’ancien historique, le brouillon ou la sélection.
+Un rafraîchissement dans le même onglet conserve la continuité, sans renvoyer votre question. Une nouvelle visite démarre une nouvelle conversation, sans restaurer l’ancien historique, le brouillon ou la sélection. Un onglet dupliqué, rouvert ou restauré compte comme une nouvelle visite. Si le navigateur bloque le stockage de l’onglet, la conversation fonctionne, mais la page prévient qu’un rechargement ne pourra pas la reprendre.
 
 L’accès « Confidentialité » reste disponible dans la conversation, y compris pendant l’attente ou après la limite de messages. Il affiche l’identifiant de conversation et permet de demander sa suppression. BC traite cette demande manuellement, pas immédiatement. Les conversations peuvent être conservées et examinées par BC ; leur contenu et les données associées sont supprimés au plus tard 90 jours après leur création. Un audit minimal de demande de suppression, sans contenu de conversation ni identité du visiteur, est conservé séparément sans limite de durée.
 

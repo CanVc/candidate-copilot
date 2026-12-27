@@ -1,41 +1,15 @@
-import { cpSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath, URL } from 'node:url';
 import type { Page } from '@playwright/test';
 import { assembleValidatedArtifacts } from '../../tools/public-content/build';
 import type { PublicChunk, PublicSearchArtifacts } from '../../src/shared/public-evidence';
 import { chunkDocument } from '../../tools/public-content/chunk';
-import { test, expect, type LocalFixture } from './local-fixture';
+import { test, expect } from './local-fixture';
+import { counts, fixtureDb, free, root, start, status, url } from './portfolio-entry-local';
 import { validateConversationResult, type ConversationResult, type SourceExcerpt } from '../../src/shared/conversation-result';
 import { messageTransportWaitMs } from '../../frontend/src/message-transport';
 import type { ConversationView, CreatedConversation } from '../../src/shared/conversation';
 
-const root = fileURLToPath(new URL('../../', import.meta.url));
-const url = 'http://127.0.0.1:5173/';
-const fixtureDb = (local: LocalFixture, action: string) => local.completed(local.startCommand(process.execPath, ['tests/e2e/portfolio-entry-db.mjs', action]));
-async function start(local: LocalFixture, simulated: boolean | 'middle' | 'failed' | 'short' | 'shortMiddle' | 'interrupted' | 'slow' | 'retry' = true, published = true) {
-  for (const file of ['tests/e2e/portfolio-entry-db.mjs', 'tests/e2e/portfolio-entry-worker.ts',
-    ...['build.ts', 'chunk.ts', 'markdown-blocks.ts', 'policy.json', 'publish.ts', 'validate.ts'].map(name => `tools/public-content/${name}`),
-    ...['mission-regie-collections.md', 'projet-prototype-prets.md', 'projet-reperage-reserves.md'].map(name => `content/public/${name}`)]) {
-    cpSync(join(root, file), join(local.project, file), { recursive: true });
-  }
-  if (simulated) {
-    const entry = 'tests/e2e/portfolio-entry-runtime.ts';
-    writeFileSync(join(local.project, entry), `export { ${simulated === true ? 'default' : `${simulated} as default`} } from './portfolio-entry-worker.ts';`);
-    const config = join(local.project, 'wrangler.jsonc');
-    writeFileSync(config, readFileSync(config, 'utf8').replace('src/worker/index.ts', entry));
-  }
-  await local.completed(local.startCommand(process.execPath, ['scripts/local-d1.mjs', 'init']));
-  if (published) await fixtureDb(local, 'seed');
-  await local.ready(local.start('dev:worker'), `${url.replace('5173', '8787')}api/health`);
-  await local.ready(local.start('dev:frontend'), url);
-}
-async function counts(local: LocalFixture, conversations: number, messages: number) {
-  const output = await fixtureDb(local, 'counts');
-  expect(JSON.parse(output.trim().split('\n').at(-1)!)).toEqual({ conversations, creations: conversations, messages, answers: messages });
-}
-const free = (page: Page) => page.getByRole('button', { name: /^Entrée libre/ });
-const status = (page: Page) => page.getByRole('status');
 function countCaptures(page: Page) {
   return page.evaluateHandle(() => {
     const uuid = crypto.randomUUID; let calls = 0;
@@ -170,7 +144,8 @@ for (const mobile of [false, true]) for (const freeEntry of [false, true]) {
       await canonical(page, access, expected, saved);
       expect(await page.locator('.sent-question').textContent()).toBe(expected);
       await expect(page.locator('.answer-passage > p')).toHaveText(saved.blocks.map(b => b.text));
-      await page.reload(); await expect(page.getByText(/ne reprend pas un accès/)).toBeVisible();
+      await page.reload(); await expect(page.locator('.answer-passage > p')).toHaveText(saved.blocks.map(b => b.text));
+      expect(await page.locator('.sent-question').textContent()).toBe(expected);
       await counts(local, 1, 1);
       expect({ external, creates, posts }).toEqual({ external: 0, creates: 1, posts: 1 });
     } finally { await context.close(); }
@@ -193,7 +168,7 @@ test('lost 201 discards the suggestion; only an explicit empty creation can spen
   await counts(local, 2, 0);
 });
 
-test('lost completed message result is unknown; reload never recovers or replays', async ({ local, page }) => {
+test('lost completed message result is unknown; nothing is replayed and the draft stays', async ({ local, page }) => {
   await start(local);
   await page.clock.install();
   let posts = 0, reads = 0;
@@ -219,8 +194,7 @@ test('lost completed message result is unknown; reload never recovers or replays
   expect(await page.locator('.pending-turn .sent-question').textContent()).toBe(question);
   expect({ reads, posts }).toEqual({ reads: 1, posts: 1 });
   await expect(page.locator('.answer-turn')).toHaveCount(0);
-  await page.reload(); await expect(page.getByText(/ne reprend pas un accès/)).toBeVisible();
-  await counts(local, 1, 1); expect(posts).toBe(1);
+  await counts(local, 1, 1);
 });
 
 test('default Worker: distinguish missing documents from missing processor, never simulate success', async ({ local, page }) => {
@@ -373,9 +347,8 @@ test('rapid activations claim once; a delayed saved result preserves draft, focu
   await page.getByRole('button', { name: 'Lire le dernier résultat' }).click();
   await expect(page.getByRole('heading', { name: 'Demande de précision' })).toBeFocused();
   expect(posts).toBe(1);
-  await page.goto(`${url}#autre`); await page.evaluate(() => (globalThis as unknown as { dispatchEvent(event: Event): boolean }).dispatchEvent(new Event('pagehide')));
-  await expect(page.locator('.answer-turn')).toHaveCount(0);
-  await page.getByRole('button', { name: /nouvelle conversation vide/ }).click();
+  await page.goto(url); await expect(page.locator('.answer-turn')).toHaveCount(0);
+  await free(page).click();
   await expect(field).toBeEditable(); await expect(field).toHaveValue(''); await expect(page.locator('.answer-turn')).toHaveCount(0);
   await counts(local, 2, 1);
 });
@@ -676,8 +649,13 @@ for (const late of ['message', 'admission', 'admission after invalid_request']) 
   }, { times: 1 });
   await send.click();
   try {
-    await ready; await page.evaluate(() => (globalThis as unknown as EventTarget).dispatchEvent(new Event('pagehide')));
-    await page.getByRole('button', { name: /nouvelle conversation vide/ }).click();
+    // The live page comes back after another visit took over the tab: it starts fresh.
+    await ready; await page.evaluate(() => {
+      const target = globalThis as unknown as EventTarget;
+      target.dispatchEvent(new Event('pagehide')); sessionStorage.clear();
+      target.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+    });
+    await free(page).click();
     await expect(field).toBeEditable(); await field.fill('Nouveau brouillon'); await expect(send).toBeEnabled();
   } finally { release(); }
   await (await response).finished();

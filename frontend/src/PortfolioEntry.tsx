@@ -2,9 +2,10 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from
 import { CREATION_UNCERTAINTY_NOTICE, type CreatedConversation } from '../../src/shared/conversation';
 import { countQuestionCharacters, DEFAULT_ADMISSION_LIMITS, type CatalogIdentity } from '../../src/shared/conversation-admission';
 import { canSend, canVerify, capturedQuestion, claim, claimRecovery, claimRetry, clearAccess, editDraft, emptyComposer, inputProblem, isRetry, mergeRead, observationEnded,
-  resolveRejected, retryBlock, settle, waiting, type Attempt, type Authority, type ComposerState, type ReceivedTurn, type Refused, type Rejection, type TranscriptRow } from './composer-state';
+  resolveRejected, restoredComposer, resumedComposer, retryBlock, settle, waiting, type Attempt, type Authority, type ComposerState, type ReceivedTurn, type Refused, type Rejection, type TranscriptRow } from './composer-state';
 import { createEntry, currentCatalog, endOpening, observationIntervalMs, observationWindowMs, readConversation, receiveOpening, submitAttempt } from './entry-transport';
 
+import { arrive, clearCapsule, disownCapsule, markDeparture, saveCapsule, stillCurrent } from './session-capsule';
 import { AnswerTurn } from './AnswerTurn';
 
 const suggestions = [
@@ -25,6 +26,7 @@ const notices = {
   access: 'Cette conversation n’est pas accessible.',
   identityUnavailable: 'Impossible de créer l’identifiant de la question. Aucun envoi ; le brouillon est conservé.',
   unverified: 'Impossible de vérifier que cette conversation peut recevoir une nouvelle question. Le prochain envoi est bloqué.',
+  restoring: 'Reprise de cette conversation après le rechargement…',
   busy: 'Une autre question est en cours dans cette conversation. Aucun nouvel envoi.',
   limit: 'La limite de questions de cette conversation est atteinte. Les échanges enregistrés restent consultables.',
 };
@@ -50,6 +52,7 @@ function refusalText(state: ComposerState, requestId: string, reason: Rejection)
 function statusText(state: ComposerState) {
   const { pending, phase, notice } = state;
   if (state.authority.kind === 'access') return notice?.kind === 'lostUnknown' ? `${notices.access} ${notices.unknown}` : notices.access;
+  if (state.unread) return [state.authority.kind === 'checking' ? notices.restoring : notices.unverified, pending ? notices.unknown : ''].filter(Boolean).join(' ');
   if (pending) {
     const refused = notice?.kind === 'refused' && notice.requestId === pending.body.requestId ? `${refusalText(state, notice.requestId, notice.reason)} ` : '';
     return refused + notices[phase === 'sending' ? 'sending' : phase === 'waiting' ? 'waiting' : 'unknown'];
@@ -70,6 +73,14 @@ type Screen = 'landing' | 'creating' | 'uncertain' | 'limited' | 'rejected' | 'i
 const marker = '#conversation-locale'; // Non-identifying reload marker, never an access credential.
 const max = DEFAULT_ADMISSION_LIMITS.maxQuestionCharacters;
 
+// A new visit starts at the entry, whatever address or copied storage it came with.
+function openTab() {
+  const arrival = arrive();
+  if (typeof location !== 'undefined' && location.hash === marker && !arrival.reloaded && !readLimit()) {
+    try { history.replaceState(null, '', location.pathname + location.search); } catch { /* The entry is shown anyway. */ }
+  }
+  return arrival;
+}
 function readLimit(): string {
   if (typeof location === 'undefined' || location.hash !== marker) return '';
   try {
@@ -89,9 +100,13 @@ function pause(ms: number, signal: AbortSignal) {
 }
 
 export default function PortfolioEntry() {
+  const [{ capsule: kept, reloaded }] = useState(openTab);
   const [resume, setResume] = useState(readLimit);
-  const [screen, setScreen] = useState<Screen>(() => resume ? 'limited' : typeof location !== 'undefined' && location.hash === marker ? 'interrupted' : 'landing');
-  const [state, render] = useState(emptyComposer);
+  const [screen, setScreen] = useState<Screen>(() => resume ? 'limited' : kept ? 'conversation' :
+    reloaded && location.hash === marker ? 'interrupted' : 'landing');
+  const [state, render] = useState(() => kept ? restoredComposer(kept) : emptyComposer());
+  // False once this browser refused to keep the tab's state: a reload cannot continue.
+  const [continuity, setContinuity] = useState(true);
   const current = useRef(state);
   const [viewer, setViewer] = useState<string | null>(null);
   const lifecycle = useRef<AbortController | null>(null);
@@ -139,23 +154,44 @@ export default function PortfolioEntry() {
   function update(next: ComposerState) {
     if (next.authority.kind === 'access') {
       focusBeforeDenial.current = document.activeElement;
-      lifecycle.current?.abort(); session.current = null; setViewer(null);
+      lifecycle.current?.abort(); session.current = null; setViewer(null); clearCapsule();
       next = clearAccess(next);
     }
     if ((next.authority.kind === 'stale' || next.authority.kind === 'scope') && session.current) session.current.scope = null;
     current.current = next; render(next);
+    // Before anything else happens, in particular before the POST of a claimed question.
+    if (session.current) setContinuity(saveCapsule({ access: session.current.access, ...next }));
+  }
+  // The conversation of this tab, after a reload or a return to the live page.
+  function reopen(access: CreatedConversation, next: ComposerState) {
+    const controller = new AbortController(), owner: Session = { access: { ...access }, scope: null };
+    lifecycle.current = controller; session.current = owner; gate.current = 'locked';
+    update({ ...next }); // A new object: the session is a ref, and the field must be rendered editable.
+    void refresh(owner, controller.signal);
   }
   useEffect(() => {
     const stop = () => { endOpening(lifecycle); session.current = null; };
+    const back = (event: PageTransitionEvent) => {
+      const owner = session.current;
+      if (!event.persisted || !owner) return;
+      if (stillCurrent(owner.access.conversationId)) { reopen(owner.access, resumedComposer(current.current)); return; }
+      // A newer visit replaced this conversation in the tab: this page starts fresh too.
+      stop(); disownCapsule(); gate.current = 'landing';
+      try { history.replaceState(null, '', location.pathname + location.search); } catch { /* The entry is shown anyway. */ }
+      update(emptyComposer()); setViewer(null); setScreen('landing');
+    };
     const leave = () => {
+      // An open conversation may come back: its requests stop, its state stays.
+      if (session.current) { endOpening(lifecycle); markDeparture(); return; }
       const wasOpen = lifecycle.current !== null;
       stop();
       if (wasOpen && !readLimit()) {
         gate.current = 'renew'; update(emptyComposer()); setViewer(null); setScreen('interrupted');
       }
     };
-    window.addEventListener('pagehide', leave);
-    return () => { stop(); window.removeEventListener('pagehide', leave); };
+    if (kept) reopen(kept.access, current.current);
+    window.addEventListener('pagehide', leave); window.addEventListener('pageshow', back);
+    return () => { stop(); window.removeEventListener('pagehide', leave); window.removeEventListener('pageshow', back); };
   }, []);
   useEffect(() => {
     if (screen !== 'landing' && screen !== 'creating') heading.current?.focus();
@@ -261,7 +297,7 @@ export default function PortfolioEntry() {
   }
   async function enter(suggestion?: string) {
     if (gate.current !== 'landing' && !(gate.current === 'renew' && suggestion === undefined)) return;
-    gate.current = 'locked';
+    gate.current = 'locked'; clearCapsule();
     try { history.replaceState(null, '', marker); }
     catch { setScreen('rejected'); return; }
     const controller = new AbortController();
@@ -278,9 +314,9 @@ export default function PortfolioEntry() {
       if (creation.kind === 'uncertain') {
         gate.current = 'renew'; setScreen('uncertain'); return;
       }
-      update(emptyComposer(suggestion)); setScreen('conversation');
       const owner: Session = { access: creation.access, scope: null };
       session.current = owner;
+      update(emptyComposer(suggestion)); setScreen('conversation');
       await refresh(owner, signal);
       // The chosen suggestion is sent once, only if this first check allows it at once.
       if (suggestion !== undefined && live(owner, signal)) return send();
@@ -288,7 +324,7 @@ export default function PortfolioEntry() {
   }
 
   // The opening check (first catalog and conversation read) keeps the draft read-only, as before any session.
-  const opening = state.authority.kind === 'checking' && !session.current?.scope && !state.rows.length && !state.pending;
+  const opening = state.authority.kind === 'checking' && !session.current?.scope && !state.rows.length && !state.pending && !state.unread;
   const problem = session.current && !opening ? inputProblem(state, state.authority.kind === 'ready' && !state.pending) : null;
   const sendHint = state.pending ? (waiting(state) ? 'En attente •••' : 'Résultat inconnu') :
     state.authority.kind === 'ready' ? null : {
@@ -337,7 +373,7 @@ export default function PortfolioEntry() {
         <TrustNotice />
         {items.map(({ question, requestId, row }) => {
           const mine = pending?.body.requestId === requestId, result = row?.status === 'completed' ? row.result : undefined;
-          const obtainable = mine ? state.phase === 'unknown' : !pending && row?.status === 'interrupted';
+          const obtainable = mine ? state.phase === 'unknown' && !state.unread : !pending && row?.status === 'interrupted';
           const refused = notice?.kind === 'refused' && notice.requestId === requestId ? notice.reason : undefined;
           return <div key={requestId} className="turn-focus" tabIndex={-1}>
             {result ? <AnswerTurn question={question} result={result}
@@ -355,6 +391,7 @@ export default function PortfolioEntry() {
         })}
         <section className="receipt" aria-label="État de la conversation" tabIndex={-1}>
           <p role="status" className={waiting(state) ? 'visually-hidden' : undefined}>{statusText(state)}</p>
+          {!continuity && <p className="meta">Ce navigateur ne permet pas de garder cette conversation en cas de rechargement : recharger la page obligerait à en créer une nouvelle.</p>}
           {verifiable && <button ref={verifyButton} type="button" onKeyDown={suppressRepeatedEnter} onClick={() => void verifyAgain()}>Vérifier à nouveau</button>}
         </section>
         {state.authority.kind === 'access' && <a ref={returnLink} href="/">Retour à l’entrée sans créer de conversation</a>}
