@@ -205,7 +205,7 @@ development_status:
   3-3-enforce-selected-eligibility-through-retrieval-and-finalizat: done
   3-4-select-and-remove-projects-without-changing-the-draft: done
   3-5-show-immutable-historical-scope-independently-of-next-turn-e: done
-  3-6-preserve-original-selected-scope-during-recovery-and-technic: backlog
+  3-6-preserve-original-selected-scope-during-recovery-and-technic: done
   3-7-reconcile-active-selection-with-catalog-changes-and-same-tab: backlog
   3-8-verify-project-focused-trust-and-interaction-end-to-end: backlog
   epic-3-retrospective: optional

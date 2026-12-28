@@ -1231,7 +1231,7 @@ test('a refused retry is reported under its question; the draft and the transcri
   await expect(retry).toHaveAttribute('aria-disabled', 'false');
   await fixtureDb(local, 'replace-withdrawn'); // One of its documents is withdrawn.
   await field.fill('Brouillon suivant'); await retry.click();
-  await expect(page.locator('.turn-notice')).toHaveText(/^Le réessai n’a pas été envoyé\. Les documents publics ne sont pas disponibles/);
+  await expect(page.locator('.turn-notice')).toHaveText('Le réessai n’a pas été envoyé. Les documents ou projets de cette question ne sont plus disponibles.');
   await expect(field).toHaveValue('Brouillon suivant'); await expect(page.locator('.answer-turn')).toHaveCount(1);
   await expect(page.locator('.pending-turn')).toHaveCount(0); await expect(retry).toHaveAttribute('aria-disabled', 'false');
   await counts(local, 1, 1); expect(posts.map(p => p.action)).toEqual([undefined, undefined]);

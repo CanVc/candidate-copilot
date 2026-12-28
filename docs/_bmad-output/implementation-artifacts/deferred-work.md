@@ -83,3 +83,7 @@
 - source_spec: `docs/_bmad-output/implementation-artifacts/spec-3-3-enforce-selected-eligibility-through-retrieval-and-finalization.md`
   summary: Many or very long project names can use the budget of the catalog given to interpretation (low).
   evidence: Names are added before catalog entries and share their bounds. Scope, history and evidence are unaffected. Unreachable without published projects; reconsider with BC's real names.
+
+- source_spec: `docs/_bmad-output/implementation-artifacts/spec-3-6-preserve-original-selected-scope-during-recovery-and-technical-retry.md`
+  summary: A retry pressed at the very moment of a harmless republication is refused as if its documents were gone (low).
+  evidence: By reading. The atomic guard fails between the catalog read and the admission and answers `scope_unavailable`. Nothing is counted or lost, and pressing again works.

@@ -86,6 +86,26 @@ test('each question keeps the projects it was sent with, whatever is chosen, ren
   await expect(past(page, 1)).toHaveCount(0); await expect(page.locator('.answer-turn')).toHaveCount(2, { timeout: 15_000 }); await expect(past(page, 1)).toHaveCount(0); expect(posts).toHaveLength(2);
   await fixtureDb(local, 'replace-renamed-projects'); await page.reload(); await expect(page.locator('.answer-turn')).toHaveCount(2); await expect(past(page, 0).getByRole('listitem')).toHaveText(both);
 });
+test('« Réessayer » and ↻ keep the failed question’s projects while others are chosen; a withdrawn project refuses the retry', async ({ local, page }) => {
+  await start(local, 'retry', 'projects'); await enter(page); const question = 'Une question exemple ?';
+  const posts: Array<Record<string, unknown>> = []; page.on('request', request => { if (request.method() === 'POST' && request.url().endsWith('/messages')) posts.push(request.postDataJSON()); });
+  await open(page).click(); await choice(page, names.reserves).click(); await page.keyboard.press('Escape');
+  await field(page).fill(question); await send(page).click(); const retry = page.getByRole('button', { name: `Réessayer : ${question}` }); await expect(retry).toHaveAttribute('aria-disabled', 'false');
+  await open(page).click(); await choice(page, names.reserves).click(); await choice(page, names.loans).click(); await page.keyboard.press('Escape'); await field(page).fill('La suivante');
+  await fixtureDb(local, 'replace-renamed-projects');
+  await page.route('**/messages', async route => { expect((await route.fetch()).status()).toBe(200); await route.abort(); }, { times: 1 });
+  await retry.click(); await expect(status(page)).toContainText('Résultat inconnu'); await expect(past(page, 1).getByRole('listitem')).toHaveText([names.reserves]);
+  await page.reload(); await expect(page.locator('.answer-turn')).toHaveCount(2); // Its result had been recorded.
+  for (const turn of [0, 1]) await expect(past(page, turn).getByRole('listitem')).toHaveText([names.reserves]);
+  await expect(field(page)).toHaveValue('La suivante'); await expect(tokens(page).getByRole('button')).toHaveCount(1);
+  // Never received this time: ↻ sends the same retry, still without any scope of its own.
+  await page.route('**/messages', route => route.abort(), { times: 1 }); await expect(retry.first()).toHaveAttribute('aria-disabled', 'false'); await retry.first().click();
+  await page.getByRole('button', { name: 'Obtenir la réponse' }).click(); await expect(page.locator('.answer-turn')).toHaveCount(3); await expect(past(page, 2).getByRole('listitem')).toHaveText([names.reserves]);
+  expect(posts.slice(1)).toEqual([0, 1, 2].map(() => ({ requestId: expect.any(String), retryOfRequestId: posts[0]!.requestId }))); expect(posts[3]).toEqual(posts[2]);
+  await fixtureDb(local, 'replace-fewer-projects'); await expect(retry.first()).toHaveAttribute('aria-disabled', 'false'); await retry.first().click();
+  await expect(page.locator('.turn-notice')).toHaveText('Le réessai n’a pas été envoyé. Les documents ou projets de cette question ne sont plus disponibles.');
+  await expect(page.locator('.answer-turn')).toHaveCount(3); await expect(field(page)).toHaveValue('La suivante'); await counts(local, 1, 3);
+});
 test('sources and projects share one place: opening one closes the other', async ({ local, page }) => {
   await start(local, 'middle', true); await page.setViewportSize({ width: 1600, height: 800 }); await enter(page);
   await field(page).fill('Un passage ?'); await send(page).click(); await page.locator('.file-token').click();

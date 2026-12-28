@@ -52,7 +52,9 @@ function reasonText(reason: Rejection) {
 // A refusal under a recorded failure concerns its retry; under an interrupted question, its recovery.
 function refusalText(state: ComposerState, requestId: string, reason: Rejection) {
   const origin = state.rows.find(row => row.requestId === requestId)?.status === 'completed';
-  return `${origin ? 'Le réessai n’a pas été envoyé.' : 'La reprise n’a pas été acceptée.'} ${reasonText(reason)}`;
+  // Its own frozen scope, which says nothing about the documents of the next questions.
+  const text = reason.kind === 'scope' ? 'Les documents ou projets de cette question ne sont plus disponibles.' : reasonText(reason);
+  return `${origin ? 'Le réessai n’a pas été envoyé.' : 'La reprise n’a pas été acceptée.'} ${text}`;
 }
 function statusText(state: ComposerState) {
   const { pending, phase, notice } = state;

@@ -232,6 +232,36 @@ try {
     if (expected === 'answered') assert(result.sourceExcerpts.every((s) => s.documentId === 'doc' && s.sourceRevision === 'a'.repeat(40))); else assert.deepEqual(result.sourceExcerpts, []);
     await db.prepare('DELETE FROM active_publication').run(); await parity(c, input, { status: 200, body: result });
   }
+  // Retry and recovery of a question about projects: its own scope and context, never the current ones.
+  await activate({ multi: true, projects: map });
+  const retried = await create(), before1 = choose('two'); await send(retried, before1);
+  const failedInput = { ...choose('one'), question: 'Multi-source: et ce projet-là ?' }, failed = await send(retried, failedInput, 'throw'); assert.equal(failed.body.error.retryable, true);
+  await send(retried, { ...choose('two'), question: 'Multi-source: un autre sujet ?' }); // Another topic under another project.
+  await activate({ revision: 'b', multi: true, renamed: true, projects: { ...map, one: ['doc', 'doc-two'] } }); // Renamed and enlarged since.
+  const again = (retryOfRequestId) => ({ requestId: randomUUID(), retryOfRequestId });
+  const firstAgain = again(failedInput.requestId), failedAgain = await send(retried, firstAgain, 'throw'); assert.equal(failedAgain.body.error.retryable, true);
+  const contextOf = async () => { const { generations, classifications } = await stats(); return [JSON.parse(classifications.at(-1).data), JSON.parse(generations.at(-1).data)]; };
+  const secondAgain = again(firstAgain.requestId), answeredAgain = await send(retried, secondAgain); await parity(retried, secondAgain, answeredAgain);
+  assert.equal(answeredAgain.body.status, 'answered'); assert.deepEqual(cited(answeredAgain), ['doc']);
+  for (const result of [failedAgain, answeredAgain]) assert.deepEqual(result.body.submittedScope, failed.body.submittedScope);
+  const [interpretedAgain, generatedAgain] = await contextOf();
+  assert.deepEqual(interpretedAgain.documentaryScope.resourceNames, ['Projet one a']); assert.equal(generatedAgain.question, failedInput.question);
+  assert.deepEqual([...new Set(generatedAgain.sourceChunks.map((s) => s.documentId))], ['doc']);
+  assert.deepEqual(generatedAgain.conversationContext.filter((m) => m.role === 'user').map((m) => m.text), [before1.question]); // Not the topic asked in between.
+  const transcriptRows = (await read(retried)).body.transcript; assert.equal(transcriptRows.length, 5); assert.deepEqual(transcriptRows[1].result, failed.body);
+  assert.deepEqual(transcriptRows.map((row) => row.submittedScope.resources.map((r) => r.name)), [['Projet two a'], ['Projet one a'], ['Projet two a'], ['Projet one a'], ['Projet one a']]);
+  // That retry again, admitted then interrupted: « Obtenir la réponse » resumes the same row under the same scope.
+  const interruptedAgain = again(failedInput.requestId); assert.deepEqual(await prepare(retried, interruptedAgain, 'retry-interrupted'), { prepared: true });
+  const heldRow = (await read(retried)).body.transcript.at(-1); assert.equal(heldRow.status, 'in_progress'); assert.deepEqual(heldRow.submittedScope, failed.body.submittedScope);
+  const resumedAgain = await send(retried, interruptedAgain, 'answer', { 'X-Fixture-Now': at(40_000), 'X-Submission-Action': 'obtain' });
+  assert.equal(resumedAgain.body.status, 'answered'); assert.equal(resumedAgain.body.messageId, heldRow.messageId); assert.deepEqual(cited(resumedAgain), ['doc']);
+  assert.deepEqual(resumedAgain.body.submittedScope, failed.body.submittedScope); assert.equal((await read(retried)).body.transcript.length, 6);
+  // A lost link or project refuses the retry before anything is counted, although every document is still public.
+  for (const projects of [{ ...map, one: ['doc-two'] }, { two: ['doc-two'] }]) {
+    await activate({ revision: 'c', multi: true, projects }); const refused = await send(retried, again(failedInput.requestId));
+    assert.equal(refused.status, 409); assert.equal(refused.body.error.code, 'scope_unavailable'); assert.equal((await read(retried)).body.transcript.length, 6);
+  }
+  await db.prepare('DELETE FROM active_publication').run(); await parity(retried, secondAgain, answeredAgain);
   // Real D1 ranked multi-document/chunk selection, count cap and reversed per-block edges.
   await activate({ multi: true });
   const loaded = new Map((await db.prepare('SELECT chunk_json FROM public_chunks').all()).results.map((r) => { const c = JSON.parse(r.chunk_json); return [c.chunkId, c]; }));
