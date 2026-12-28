@@ -728,8 +728,9 @@ describe('tools/public-content/validate.ts commit provenance and CLI', () => {
     expect(result.diagnostics).toContainEqual({ code: 'REVISION_INVALID', document: null });
     expect(snapshot()).toEqual(before);
     expect(readFileSync(join(path, 'content/public/one.md'), 'utf8')).toBe(valid());
-    // Positive fixture control: the local promisor really can provide it.
-    expect(git(path, ['cat-file', 'blob', blob])).toBe(valid().trim());
+    // Positive fixture control: the local promisor really can provide it, even
+    // where the environment restricts the file transport (GIT_PROTOCOL_FROM_USER=0).
+    expect(git(path, ['-c', 'protocol.file.allow=always', 'cat-file', 'blob', blob])).toBe(valid().trim());
     expect(snapshot()).not.toEqual(before);
   });
 
