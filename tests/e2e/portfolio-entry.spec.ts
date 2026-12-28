@@ -135,7 +135,7 @@ for (const mobile of [false, true]) for (const freeEntry of [false, true]) {
         }
         await page.setViewportSize(size); await page.locator('form').dispatchEvent('submit'); expect(posts).toBe(0);
         await field.fill(expected);
-        if (mobile) await submit.tap(); else { await page.keyboard.press('Tab'); await expect(submit).toBeFocused(); await page.keyboard.press('Enter'); await expect(page.getByRole('textbox')).toBeFocused(); }
+        if (mobile) await submit.tap(); else { await page.keyboard.press('Tab'); await page.keyboard.press('Tab'); await expect(submit).toBeFocused(); await page.keyboard.press('Enter'); await expect(page.getByRole('textbox')).toBeFocused(); }
       }
       await expect(status(page)).toContainText('enregistré un résultat simulé');
       if (mobile === freeEntry) await page.screenshot({ fullPage: true, path: info.outputPath('entry-guide.png') });

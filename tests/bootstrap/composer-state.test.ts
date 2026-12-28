@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { canVerify, claim, claimRecovery, claimRetry, completedTurns, editDraft, emptyComposer, mergeRead, observationEnded, resolveRejected, retryBlock, settle, type Attempt, type ComposerState, type DirectAttempt, type ReceivedTurn, type TranscriptRow } from '../../frontend/src/composer-state';
+import { canVerify, claim, claimRecovery, claimRetry, completedTurns, editDraft, emptyComposer, mergeRead, observationEnded, resolveRejected, retryBlock, settle, type Attempt, type ComposerState, type DirectAttempt, type ReceivedTurn, type TranscriptRow, removeProject, toggleProject } from '../../frontend/src/composer-state';
 import { DEFAULT_ADMISSION_LIMITS, type SubmittedScope } from '../../src/shared/conversation-admission';
 import { completeResult, controlledFailure, validateConversationResult } from '../../src/shared/conversation-result';
 const ready = (text: string): ComposerState => ({ ...emptyComposer(text), authority: { kind: 'ready' } });
@@ -23,6 +23,33 @@ it('keeps the entire invalid draft, captures once only when admissible', () => {
   expect(attempt).toMatchObject({ conversationId: 'one', revision: 0, body: { question: state.text, selection: { ...scope, resourceIds: [] } } });
   expect(sent.text).toBe(''); expect(send(sent)).toBe(sent); expect(attempt.body.requestId).toBeTruthy();
   expect(Object.isFrozen(attempt.body.selection.resourceIds)).toBe(true);
+});
+const projects = ['b', 'a'].map(id => ({ resourceId: id, name: `Projet ${id}` }));
+const scopeOf = (ids: string[], docs = ids.map(id => `doc-${id}`)): SubmittedScope => ids.length ? { version: 1, mode: 'selected_resources', ...scope,
+  resources: ids.map(id => ({ resourceId: id, name: `Projet ${id}`, documentIds: [`doc-${id}`] })), eligibleDocumentIds: docs } : { version: 1, mode: 'global_public', ...scope, resources: [], eligibleDocumentIds: docs };
+it('changes one project at a time, for the next question only, without touching the draft', () => {
+  const start = ready('Brouillon'), chosen = projects.reduce(toggleProject, start);
+  expect(chosen).toEqual({ ...start, selected: projects });
+  expect(toggleProject(chosen, projects[0]!)).toEqual({ ...start, selected: [projects[1]] }); expect(removeProject(chosen, 'unknown')).toEqual(chosen);
+  const sent = send(chosen), body = sent.pending!.body;
+  expect(body.selection.resourceIds).toEqual(['a', 'b']); expect(Object.isFrozen(body.selection.resourceIds)).toBe(true); expect(sent.selected).toEqual(projects);
+  const cleared = { ...sent, ...removeProject(removeProject(sent, 'a'), 'b'), pending: sent.pending };
+  expect(cleared.pending).toBe(sent.pending); expect(cleared.pending!.body.selection.resourceIds).toEqual(['a', 'b']);
+  const next = send({ ...editDraft(cleared, 'Suite'), pending: null }); expect(next.pending!.body.selection.resourceIds).toEqual([]);
+});
+it('settles a question only with a result limited to exactly its own projects', () => {
+  const sent = send(projects.reduce(toggleProject, ready('Question'))), attempt = sent.pending!;
+  const receipt = (submittedScope: SubmittedScope) => ({ kind: 'saved', turn: { question: 'Question', result: controlledFailure({ requestId: attempt.body.requestId, messageId: 'm', submittedScope }, 'processing_unavailable') } } as const);
+  for (const other of [scopeOf([], ['doc-a', 'doc-b']), scopeOf(['a'])]) expect(settle(sent, attempt, receipt(other)).phase).toBe('unknown');
+  expect(settle(sent, attempt, receipt(scopeOf(['a', 'b'])))).toMatchObject({ pending: null, selected: projects, notice: { kind: 'recorded' } });
+});
+it('one catalog keeps one definition of its projects and documents across questions', () => {
+  const row = (id: string, submittedScope: SubmittedScope): TranscriptRow => ({ requestId: id, messageId: id, question: id, createdAt: '2026-12-28T10:00:00.000Z', submittedScope, status: 'interrupted' });
+  const read = (...scopes: SubmittedScope[]) => mergeRead({ ...ready(''), unread: true }, { rows: scopes.map((s, i) => row(`r${i}`, s)), authority: { kind: 'ready' } }).authority.kind;
+  const all = scopeOf([], ['doc-a', 'doc-b']), a = scopeOf(['a']), renamed = { ...a, resources: [{ ...a.resources[0]!, name: 'Autre' }] };
+  expect(read(a, all, scopeOf(['b']), scopeOf(['a', 'b']), all)).toBe('ready');
+  for (const scopes of [[a, renamed], [a, scopeOf([], ['doc-b'])], [scopeOf([], ['doc-b']), a], [all, scopeOf([], ['doc-a'])]]) expect(read(...scopes)).toBe('unverified');
+  expect(read(a, { ...renamed, catalogHash: 'c'.repeat(64) })).toBe('ready');
 });
 it('unknown freezes only the pending request and cannot transition on late receipts', () => {
   const sent = send(ready('one')), later = editDraft(sent, 'two'), unknown = settle(later, sent.pending!, { kind: 'unknown' });

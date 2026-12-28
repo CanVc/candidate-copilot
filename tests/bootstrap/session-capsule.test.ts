@@ -10,26 +10,29 @@ const identity = { catalogRevision: 'b'.repeat(40), catalogHash: 'a'.repeat(64) 
 const scope: SubmittedScope = { version: 1, mode: 'global_public', ...identity, resources: [], eligibleDocumentIds: ['doc'] };
 const direct: DirectAttempt = { conversationId, revision: 3, body: { requestId: id, question: '  <b>Question</b> 😀 ', selection: { ...identity, resourceIds: [] } } };
 const retry: Attempt = { conversationId, body: { requestId: id, retryOfRequestId: other }, question: 'Question', scope };
-const capsule = (over: Partial<Capsule> = {}): Capsule => ({ access, pending: null, rejected: null, text: 'Brouillon', revision: 4, refusedLength: null, view: null, ...over });
+const capsule = (over: Partial<Capsule> = {}): Capsule => ({ access, pending: null, rejected: null, text: 'Brouillon', revision: 4, refusedLength: null, selected: [], view: null, ...over });
+const selected = [{ resourceId: 'b', name: 'Projet B' }, { resourceId: 'a', name: 'Projet A' }];
+const focused: DirectAttempt = { ...direct, body: { ...direct.body, selection: { ...identity, resourceIds: ['a', 'b'] } } };
 const view: ReadingView = { guide: false, top: 12.5, anchor: { turn: id, block: 'b1', offset: -40.25 }, caret: { start: 1, end: 2, top: 0 }, focus: { control: 'retry', turn: id },
   sources: { turn: id, block: 'b1', file: '["doc"]', expanded: ['["doc"]'], top: 3 } };
 const row = (over: Partial<TranscriptRow> = {}) => ({ requestId: id, messageId: 'm1', question: direct.body.question, createdAt: '2026-12-28T10:00:00.000Z', submittedScope: scope, status: 'in_progress', ...over }) as TranscriptRow;
 
 it.each([['empty', capsule({ text: '' })], ['direct', capsule({ pending: direct })], ['retry', capsule({ pending: retry })],
-  ['view', capsule({ view })], ['rejected', capsule({ rejected: { attempt: direct, reason: { kind: 'processor', resumeAt: '2026-12-29T00:00:00.000Z' } } })]])('round-trips a %s capsule exactly', (_, value) => {
+  ['chosen projects', capsule({ selected, pending: focused })], ['view', capsule({ view })], ['rejected', capsule({ rejected: { attempt: direct, reason: { kind: 'processor', resumeAt: '2026-12-29T00:00:00.000Z' } } })]])('round-trips a %s capsule exactly', (_, value) => {
   expect(decodeCapsule(encodeCapsule(value))).toEqual(value);
 });
 it('keeps no transcript, result or notice, whatever else the state holds', () => {
   const whole = { access, view: null, ...emptyComposer('x'), rows: [row()] };
   const raw = encodeCapsule(whole);
-  expect(Object.keys(JSON.parse(raw)).sort()).toEqual(['access', 'pending', 'refusedLength', 'rejected', 'revision', 'text', 'version', 'view']);
+  expect(Object.keys(JSON.parse(raw)).sort()).toEqual(['access', 'pending', 'refusedLength', 'rejected', 'revision', 'selected', 'text', 'version', 'view']);
 });
 it('rejects a whole capsule on any malformed, foreign or other-version part', () => {
   const base = JSON.parse(encodeCapsule(capsule({ pending: direct }))) as Record<string, unknown>;
   for (const raw of [null, '', '{', '[]', '"x"', ...[
-    { version: 1 }, { extra: 1 }, { text: 1 }, { revision: -1 }, { revision: 1.5 }, { refusedLength: 0 },  { refusedLength: '3' }, { access: { ...access, sessionToken: 'x' } }, { access: { ...access, conversationId: other } },
+    { version: 2 }, { extra: 1 }, { text: 1 }, { revision: -1 }, { revision: 1.5 }, { refusedLength: 0 },  { refusedLength: '3' }, { access: { ...access, sessionToken: 'x' } }, { access: { ...access, conversationId: other } },
     { pending: { ...direct, conversationId: other } }, { pending: { ...direct, body: { ...direct.body, requestId: '' } } }, { pending: { ...direct, answer: 'x' } },
-    { pending: { ...direct, body: { ...direct.body, selection: { ...identity, resourceIds: ['project'] } } } }, { pending: undefined },
+    { pending: { ...direct, body: { ...direct.body, selection: { ...identity, resourceIds: ['b', 'a'] } } } }, { pending: { ...direct, body: { ...direct.body, selection: { ...identity, resourceIds: [1] } } } },
+    { selected: undefined }, { selected: ['a'] }, { selected: [{ resourceId: 'a' }] }, { selected: [selected[0], selected[0]] }, { selected: [{ ...selected[0], description: 'x' }] }, { pending: undefined },
     { pending: { ...retry, scope: { ...scope, mode: 'selected' } } }, { rejected: { attempt: retry, reason: { kind: 'busy' } } }, { rejected: { attempt: direct, reason: { kind: 'other' } } },
   ].map(over => JSON.stringify({ ...base, ...over }))]) expect(decodeCapsule(raw), String(raw)).toBeNull();
 });

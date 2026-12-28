@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createEntry, currentCatalog, endOpening, readConversation, receiveOpening, submitAttempt } from '../../frontend/src/entry-transport';
+import { createEntry, currentCatalog, endOpening, readConversation, readProjects, receiveOpening, submitAttempt } from '../../frontend/src/entry-transport';
 import { claim, completedTurns, editDraft, emptyComposer, mergeRead, settle, type DirectAttempt, type ReceivedTurn, type TranscriptRow } from '../../frontend/src/composer-state';
 import { messageTransportWaitMs } from '../../frontend/src/message-transport';
 import { assembleValidatedArtifacts } from '../../tools/public-content/build';
@@ -313,6 +313,31 @@ it('only uses a completed suffix as cap evidence when its cited chunks and file 
     vi.stubGlobal('fetch', async () => response({ conversationId: access.conversationId, transcript: [row], processing: { status: 'idle' },
       admission: { available: false, reason: 'turn_limit_reached' } }));
     expect(await admissionRead([])).toEqual(kind === 'limit' ? { authority: { kind }, confirmedTurns: [] } : { authority: { kind } });
+  }
+});
+
+it('reads the projects only from content that has the announced identity', async () => {
+  const { catalogPreimage, normalizeCatalog } = await import('../../src/shared/public-catalog');
+  const catalogRevision = 'b'.repeat(40), resource = (resourceId: string, name: string) => ({ resourceId, name, description: `À propos de ${name}`, documentIds: ['d'] });
+  const payload = normalizeCatalog({ version: 1, catalogRevision, resources: [resource('1', 'Zoo'), resource('2', 'Écluse')], documents: [{ documentId: 'd', sourcePath: 'content/public/d.md' }] });
+  const catalogHash = createHash('sha256').update(catalogPreimage(payload)).digest('hex'), identity = { catalogRevision, catalogHash }, asked: string[] = [];
+  const read = (body: unknown, status = 200, wanted = identity) => {
+    vi.stubGlobal('fetch', async (path: string) => { asked.push(path); return response(body, status); });
+    return readProjects(wanted, new AbortController().signal);
+  };
+  expect(await read({ catalogHash, payload })).toEqual({ catalogHash, projects: [{ resourceId: '2', name: 'Écluse', description: 'À propos de Écluse' }, { resourceId: '1', name: 'Zoo', description: 'À propos de Zoo' }] });
+  expect(new Set(asked)).toEqual(new Set([`/assets/resources-catalog.${catalogHash}.json`]));
+  for (const body of [{ catalogHash, payload: { ...payload, resources: [] } }, { catalogHash: 'c'.repeat(64), payload }, { catalogHash, payload, extra: 1 }, { catalogHash, payload: null }, null]) expect(await read(body)).toBeNull();
+  expect(await read({ catalogHash, payload }, 404)).toBeNull(); expect(await read({ catalogHash, payload }, 200, { ...identity, catalogRevision: 'c'.repeat(40) })).toBeNull();
+});
+it('an unknown project refuses the whole question; it says nothing about a question without projects', async () => {
+  for (const [resourceIds, code, expected] of [[['p'], 'invalid_scope', { kind: 'rejected', reason: { kind: 'projects' } }], [[], 'invalid_scope', { kind: 'unknown' }]] as const) {
+    const base = attempt(), captured = { ...base, body: { ...base.body, selection: { ...base.body.selection, resourceIds } } };
+    const error = { code, message: 'x', retryable: false, retryMode: 'none' };
+    vi.stubGlobal('fetch', async () => response({ requestId: captured.body.requestId, error }, 400));
+    expect(await submitAttempt(access, captured, new AbortController().signal, 'submit', [])).toEqual(expected);
+    vi.stubGlobal('fetch', async () => response({ requestId: captured.body.requestId, error: { ...error, code: 'request_closed', reason: code } }, 409));
+    expect(await submitAttempt(access, captured, new AbortController().signal, 'obtain', [])).toEqual({ kind: 'rejected', reason: { kind: resourceIds.length ? 'projects' : 'unverified' } });
   }
 });
 

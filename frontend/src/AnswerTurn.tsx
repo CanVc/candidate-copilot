@@ -1,6 +1,7 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { isRetryableFailure } from '../../src/shared/conversation-result';
 import type { OpenSources } from './reading-view';
+import { fitsPanel, Surface, usePanel } from './Surface';
 import { passageFiles, savedIndex, type PassageFile, type SavedAnswer, type SavedExcerpt } from './passage-sources';
 
 const labels = { answered: 'Réponse', partial: 'Réponse partielle', clarification: 'Demande de précision', refused: 'Refus', failed: 'Échec du traitement' };
@@ -28,60 +29,16 @@ function FileRow({ file, sole, selected, initiallyOpen }: { file: PassageFile; s
 }
 
 const sourceControl = (blockId: string, fileKey: string | null) => `sources:${JSON.stringify([blockId, fileKey])}`;
-function fitsPanel(column: HTMLElement) {
-  const spare = document.body.getBoundingClientRect().right - column.getBoundingClientRect().right;
-  // 19rem viewer, 1rem clearance at either edge.
-  return spare >= 21 * parseFloat(getComputedStyle(document.documentElement).fontSize);
-}
 type Selection = { activation: number; blockId: string; fileKey: string | null; trigger: HTMLButtonElement; restored?: OpenSources; keepFocus?: HTMLElement | null };
 function SourceViewer({ files, selected, panel, id, close }: {
   files: PassageFile[]; selected: Selection; panel: boolean; id: string; close: (dialog: HTMLDialogElement) => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const list = useRef<HTMLDivElement>(null);
-  const reading = useRef<{ top: number; focus: HTMLElement | null } | null>(selected.restored ? { top: selected.restored.top, focus: selected.keepFocus ?? null } : null);
-  useLayoutEffect(() => {
-    const node = dialog.current!, scroller = list.current!;
-    if (panel) node.show(); else node.showModal();
-    if (reading.current) {
-      scroller.scrollTop = reading.current.top;
-      reading.current.focus?.focus({ preventScroll: true });
-    } else {
-      const row = scroller.querySelector('[data-selected]');
-      if (row) scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-    }
-    return () => {
-      const focus = document.activeElement;
-      reading.current = { top: scroller.scrollTop, focus: focus instanceof HTMLElement && focus !== document.body ? focus : null }; // Also outside, for instance in the draft.
-      node.close();
-    };
-  }, [panel]);
-  useEffect(() => {
-    if (!panel) return;
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented && dialog.current?.open) { event.preventDefault(); close(dialog.current); }
-    };
-    document.addEventListener('keydown', escape);
-    return () => document.removeEventListener('keydown', escape);
-  }, [panel, close]);
-  return <dialog id={id} ref={dialog} data-sources={selected.blockId} className={`source-viewer ${panel ? 'margin-panel' : 'modal-sheet'}`}
-    aria-labelledby={`${id}-heading`} onCancel={event => { event.preventDefault(); close(event.currentTarget); }}
-    onKeyDown={event => {
-      if (event.key === 'Escape') { event.preventDefault(); close(event.currentTarget); }
-      if (!panel && event.key === 'Tab') {
-        const buttons = event.currentTarget.querySelectorAll<HTMLElement>('button,[tabindex="0"]');
-        const first = buttons[0]!, last = buttons[buttons.length - 1]!;
-        if (event.shiftKey && event.target === first) { event.preventDefault(); last.focus(); }
-        if (!event.shiftKey && event.target === last) { event.preventDefault(); first.focus(); }
-      }
-    }}>
-    <div className="viewer-head"><h2 id={`${id}-heading`}>Sources du passage</h2>
-      <button data-control="close-sources" onClick={() => close(dialog.current!)}>Fermer</button></div>
-    <div ref={list} className="viewer-files" data-control="source-files" tabIndex={0} role="region" aria-label="Fichiers cités">
-      {files.map(file => <FileRow key={file.key} file={file} sole={files.length === 1} selected={file.key === selected.fileKey}
-        initiallyOpen={selected.restored ? selected.restored.expanded.includes(file.key) : file.key === selected.fileKey} />)}
-    </div>
-  </dialog>;
+  const { restored } = selected;
+  return <Surface id={id} panel={panel} close={close} heading="Sources du passage" name="sources" listLabel="Fichiers cités" sources={selected.blockId}
+    initial={restored && { top: restored.top, focus: selected.keepFocus ?? null }}>
+    {files.map(file => <FileRow key={file.key} file={file} sole={files.length === 1} selected={file.key === selected.fileKey}
+      initiallyOpen={restored ? restored.expanded.includes(file.key) : file.key === selected.fileKey} />)}
+  </Surface>;
 }
 
 export function AnswerTurn({ question, result, headingId, viewerAllowed = true, onOpenViewer, retry, reopen }: {
@@ -93,15 +50,8 @@ export function AnswerTurn({ question, result, headingId, viewerAllowed = true, 
   const viewerId = useId();
   const questionId = useId(), retryLabel = useId(), retryReason = useId();
   const activation = useRef(0);
-  const [panel, setPanel] = useState(false);
+  const panel = usePanel(column);
   const [selected, setSelected] = useState<Selection | null>(null);
-  useLayoutEffect(() => {
-    const measure = () => setPanel(fitsPanel(column.current!));
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(column.current!); observer.observe(document.body);
-    return () => observer.disconnect();
-  }, []);
   function close(dialog: HTMLDialogElement) {
     if (!selected) return;
     const { trigger } = selected;

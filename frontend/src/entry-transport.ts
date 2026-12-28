@@ -1,9 +1,9 @@
 import { beforeCutoff, startAttemptTimer } from '../../src/shared/attempt-timing';
 import type { CreatedConversation } from '../../src/shared/conversation';
-import { capturedQuestion, isRetry, matchesAttemptResult, type Attempt, type Block, type Rejection, type Submission, type TranscriptRow, type View } from './composer-state';
-import { countQuestionCharacters, type CatalogIdentity, type SubmittedScope } from '../../src/shared/conversation-admission';
+import { capturedQuestion, isRetry, matchesAttemptResult, type Attempt, type Block, type ProjectCatalog, type Rejection, type Submission, type TranscriptRow, type View } from './composer-state';
+import { countQuestionCharacters, validateSubmittedScope, type CatalogIdentity, type SubmittedScope } from '../../src/shared/conversation-admission';
 import { validateConversationResult, type ConversationResult } from '../../src/shared/conversation-result';
-import { fullRevision, jcs, publicString, stringSet } from '../../src/shared/public-catalog';
+import { catalogAssetPath, jcs, normalizeCatalog, publicString } from '../../src/shared/public-catalog';
 import { isHealthResponse } from '../../src/shared/health';
 import { messageTransportWaitMs } from './message-transport';
 
@@ -71,19 +71,15 @@ function processor(value: Record<string, unknown>, keys: string[]): Block | null
   return null;
 }
 const denied = (status: number, body: unknown) => status === 401 && object(body) && exact(body, ['error']) && body.error === 'conversation_unavailable';
-export function globalScope(value: unknown): value is SubmittedScope {
-  return object(value) && exact(value, ['version', 'mode', 'catalogRevision', 'catalogHash', 'resources', 'eligibleDocumentIds']) &&
-    value.version === 1 && value.mode === 'global_public' && !!fullRevision(value.catalogRevision) &&
-    typeof value.catalogHash === 'string' && /^[a-f0-9]{64}$/.test(value.catalogHash) &&
-    Array.isArray(value.resources) && !value.resources.length && Array.isArray(value.eligibleDocumentIds) &&
-    value.eligibleDocumentIds.length > 0 && jcs(stringSet(value.eligibleDocumentIds)) === jcs(value.eligibleDocumentIds);
+export function submittedScope(value: unknown): value is SubmittedScope {
+  try { validateSubmittedScope(value); return true; } catch { return false; }
 }
 function transcriptRow(value: unknown): TranscriptRow {
   const keys = ['messageId', 'requestId', 'question', 'createdAt', 'submittedScope', 'status'];
   if (!object(value)) throw new Error('Invalid transcript row');
   const retryOfRequestId = Object.hasOwn(value, 'retryOfRequestId') ? publicString(value.retryOfRequestId) : undefined;
   if (!exact(value, [...keys, ...(value.status === 'completed' ? ['result'] : []), ...(retryOfRequestId === undefined ? [] : ['retryOfRequestId'])]) ||
-      !validDate(value.createdAt) || !globalScope(value.submittedScope)) throw new Error('Invalid transcript row');
+      !validDate(value.createdAt) || !submittedScope(value.submittedScope)) throw new Error('Invalid transcript row');
   const row = { createdAt: value.createdAt, requestId: publicString(value.requestId), messageId: publicString(value.messageId), question: publicString(value.question),
     submittedScope: value.submittedScope, ...(retryOfRequestId === undefined ? {} : { retryOfRequestId }) };
   if (value.status === 'interrupted' || value.status === 'in_progress') return { ...row, status: value.status };
@@ -139,6 +135,17 @@ export async function currentCatalog(signal: AbortSignal): Promise<CatalogIdenti
   } catch { /* No verified global scope. */ }
   return { kind: 'unverified' };
 }
+// The announced immutable list of projects: used only if its content has the announced
+// identity. Null when it cannot be read or trusted.
+export async function readProjects({ catalogRevision, catalogHash }: CatalogIdentity, signal: AbortSignal): Promise<ProjectCatalog | null> {
+  try {
+    const { status, body } = await json(catalogAssetPath(catalogHash), {}, signal);
+    if (status !== 200 || !object(body) || !exact(body, ['catalogHash', 'payload']) || body.catalogHash !== catalogHash) return null;
+    const payload = normalizeCatalog(body.payload), digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(jcs(payload)));
+    if (payload.catalogRevision !== catalogRevision || Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('') !== catalogHash) return null;
+    return { catalogHash, projects: payload.resources.map(({ resourceId, name, description }) => ({ resourceId, name, description })).sort((a, b) => a.name.localeCompare(b.name, 'fr')) };
+  } catch { return null; }
+}
 const errorKeys = ['code', 'message', 'retryable', 'retryMode'];
 // A refusal of a never-admitted request. Unrecognized shapes are not receipts.
 function admissionRefusal(status: number, code: unknown, error: Record<string, unknown>, attempt: Attempt, keys = errorKeys): Rejection | null {
@@ -150,7 +157,8 @@ function admissionRefusal(status: number, code: unknown, error: Record<string, u
   // A claimed question is nonblank and valid. Every configured length limit is at least one code point.
   if (status === 400 && code === 'invalid_request' && countQuestionCharacters(capturedQuestion(attempt)) > 1) return { kind: 'invalid' };
   if (status === 400 && code === 'invalid_retry' && isRetry(attempt)) return { kind: 'invalidRetry' };
-  // invalid_scope cannot describe either frozen global envelope.
+  // Only an envelope naming projects can name an unknown one.
+  if (status === 400 && code === 'invalid_scope' && !isRetry(attempt) && attempt.body.selection.resourceIds.length) return { kind: 'projects' };
   return null;
 }
 const closedStatus: Record<string, number> = { provider_unavailable: 503, scope_unavailable: 409, conversation_busy: 409, turn_limit_reached: 429,
@@ -181,7 +189,7 @@ function refusal(status: number, body: Record<string, unknown>, attempt: Attempt
     // Closed by the server: never admitted, and it never will be, whatever the reason.
     const keys = [...errorKeys, 'reason'], reason = error.reason;
     const known = reason === 'catalog_stale' ? (isRetry(attempt) || !exact(error, keys) ? null : { kind: 'stale' } as const)
-      : reason === 'invalid_scope' ? null : admissionRefusal(closedStatus[reason] ?? 0, reason, error, attempt, keys);
+      : admissionRefusal(closedStatus[reason] ?? 0, reason, error, attempt, keys);
     return { kind: 'rejected', reason: known ?? { kind: 'unverified' } };
   }
   // Any other refusal of « Obtenir la réponse » concerns a request admitted earlier.

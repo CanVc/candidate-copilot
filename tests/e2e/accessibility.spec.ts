@@ -66,6 +66,13 @@ for (const { name, width, height, text } of sizes) {
     await field(page).fill('Question en attente'); await send(page).click(); await expect(page.locator('.waiting')).toBeVisible(); await audit(page, 'waiting');
     await field(page).fill('Brouillon'); release(); await expect(page.locator('.rejected')).toBeVisible(); await audit(page, 'refused question');
   });
+  test(`${name}: projects and their tokens are readable, named, reachable and never overflow`, async ({ local, page }) => {
+    await start(local, true, 'projects'); await size(page); await page.goto(url); await free(page).click(); await expect(status(page)).toContainText('Aucune question envoyée');
+    await page.getByRole('button', { name: '+ Ressources' }).click(); const library = page.getByRole('dialog', { name: 'Ressources' });
+    await expect(library.getByRole('button', { name: /^Choisir/ })).toHaveCount(3); await audit(page, 'projects');
+    for (const choice of await library.getByRole('button', { name: /^Choisir/ }).all()) await choice.click(); await audit(page, 'all projects chosen');
+    await page.keyboard.press('Escape'); await field(page).fill('Une question ?'); await expect(page.locator('.token-row li')).toHaveCount(3); await audit(page, 'tokens');
+  });
   test(`${name}: failure, retry, unknown result, limit and lost access are readable, named, reachable and never overflow`, async ({ local, page }) => {
     await start(local, 'retry'); await size(page); await page.goto(url); await free(page).click();
     await field(page).fill('Un exemple ?'); await expect(send(page)).toBeEnabled(); await send(page).click(); await expect(page.locator('.turn-retry button')).toBeVisible(); await audit(page, 'recorded failure');
@@ -91,7 +98,7 @@ test('the whole path works with the keyboard alone, in reading order, with a vis
   await tab(3); await expect(free(page)).toBeFocused(); await page.keyboard.press('Enter');
   await expect(page.getByRole('heading', { level: 1 })).toBeFocused(); await expect(field(page)).toBeEditable();
   expect((await tab(3)).map(name => name.slice(0, 16))).toEqual(['Quelques repères', 'Diagnostic techn', '']);
-  await page.keyboard.type('Un passage ?'); await expect(send(page)).toBeEnabled(); await tab(); await page.keyboard.press('Enter');
+  await page.keyboard.type('Un passage ?'); await expect(send(page)).toBeEnabled(); expect(await tab(2)).toEqual(['+ Ressources', 'Envoyer']); await page.keyboard.press('Enter');
   await expect(page.locator('.answer-turn')).toHaveCount(1); await expect(field(page)).toBeFocused(); await expect(status(page)).toContainText('enregistré un résultat');
   await page.keyboard.press('Shift+Tab'); await page.keyboard.press('Enter'); await expect(page.locator('.saved-answer h2')).toBeFocused();
   await tab(); await expect(page.locator('.file-token')).toBeFocused(); await page.keyboard.press('Enter');

@@ -203,7 +203,7 @@ development_status:
   3-1-make-reviewed-public-projects-available-as-resources: review
   3-2-admit-exact-immutable-selected-project-scopes: done
   3-3-enforce-selected-eligibility-through-retrieval-and-finalizat: done
-  3-4-select-and-remove-projects-without-changing-the-draft: backlog
+  3-4-select-and-remove-projects-without-changing-the-draft: done
   3-5-show-immutable-historical-scope-independently-of-next-turn-e: backlog
   3-6-preserve-original-selected-scope-during-recovery-and-technic: backlog
   3-7-reconcile-active-selection-with-catalog-changes-and-same-tab: backlog

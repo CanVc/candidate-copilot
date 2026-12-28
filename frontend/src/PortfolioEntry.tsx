@@ -1,14 +1,16 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { CREATION_UNCERTAINTY_NOTICE, type CreatedConversation } from '../../src/shared/conversation';
 import { countQuestionCharacters, DEFAULT_ADMISSION_LIMITS, type CatalogIdentity } from '../../src/shared/conversation-admission';
 import { canSend, canVerify, capturedQuestion, claim, claimRecovery, claimRetry, clearAccess, editDraft, emptyComposer, inputProblem, isRetry, mergeRead, observationEnded,
-  resolveRejected, restoredComposer, resumedComposer, retryBlock, settle, waiting, type Attempt, type Authority, type ComposerState, type ReceivedTurn, type Refused, type Rejection, type TranscriptRow } from './composer-state';
-import { createEntry, currentCatalog, endOpening, observationIntervalMs, observationWindowMs, readConversation, receiveOpening, submitAttempt } from './entry-transport';
+  removeProject, resolveRejected, restoredComposer, toggleProject, resumedComposer, retryBlock, settle, waiting, type Attempt, type Authority, type ComposerState, type ReceivedTurn, type Refused, type Rejection, type TranscriptRow } from './composer-state';
+import { createEntry, currentCatalog, endOpening, observationIntervalMs, observationWindowMs, readConversation, readProjects, receiveOpening, submitAttempt } from './entry-transport';
 
 import { arrive, clearCapsule, disownCapsule, markDeparture, saveCapsule, stillCurrent } from './session-capsule';
 import { captureView, restoreCaret, restoreFocus, restoreReading } from './reading-position';
 import type { ReadingView } from './reading-view';
 import { AnswerTurn } from './AnswerTurn';
+import { ProjectLibrary } from './ProjectLibrary';
+import { usePanel } from './Surface';
 
 const suggestions = [
   'Comment les emplacements des objets étaient-ils vérifiés dans les réserves du musée fictif ?',
@@ -29,6 +31,7 @@ const notices = {
   identityUnavailable: 'Impossible de créer l’identifiant de la question. Aucun envoi ; le brouillon est conservé.',
   unverified: 'Impossible de vérifier que cette conversation peut recevoir une nouvelle question. Le prochain envoi est bloqué.',
   restoring: 'Reprise de cette conversation après le rechargement…',
+  projects: 'Un projet choisi n’est plus proposé. Vérifiez à nouveau, puis retirez-le ou remplacez-le.',
   busy: 'Une autre question est en cours dans cette conversation. Aucun nouvel envoi.',
   limit: 'La limite de questions de cette conversation est atteinte. Les échanges enregistrés restent consultables.',
 };
@@ -113,9 +116,14 @@ export default function PortfolioEntry() {
   // Initial value only: the visitor then opens and closes the guide directly.
   const [guideOpen] = useState(kept?.view?.guide ?? true);
   const [viewer, setViewer] = useState<string | null>(kept?.view?.sources?.turn ?? null);
+  const [library, setLibrary] = useState<'open' | 'failed' | null>(null);
+  const libraryId = useId();
+  const libraryButton = useRef<HTMLButtonElement>(null);
+  const tokenRow = useRef<HTMLUListElement>(null);
   // The view kept before a reload, until the transcript it refers to is displayed.
   const awaited = useRef<ReadingView | null>(kept?.view ?? null);
   const pane = useRef<HTMLDivElement>(null);
+  const panel = usePanel(pane, library !== null);
   const lifecycle = useRef<AbortController | null>(null);
   const gate = useRef<'landing' | 'renew' | 'locked'>(screen === 'interrupted' ? 'renew' : 'landing');
   // scope: the catalog identity new direct questions are sent under; null until
@@ -176,10 +184,11 @@ export default function PortfolioEntry() {
   function update(next: ComposerState) {
     if (next.authority.kind === 'access') {
       focusBeforeDenial.current = document.activeElement;
-      lifecycle.current?.abort(); session.current = null; setViewer(null); clearCapsule();
+      lifecycle.current?.abort(); session.current = null; setViewer(null); setLibrary(null); clearCapsule();
       next = clearAccess(next);
     }
-    if ((next.authority.kind === 'stale' || next.authority.kind === 'scope') && session.current) session.current.scope = null;
+    // Only when that block arrives: an edit made under it must not forget the identity a read has just renewed.
+    if (next.authority !== current.current.authority && (next.authority.kind === 'stale' || next.authority.kind === 'scope' || next.authority.kind === 'projects') && session.current) session.current.scope = null;
     current.current = next; render(next);
     // Before anything else happens, in particular before the POST of a claimed question.
     if (session.current) setContinuity(saveCapsule({ access: session.current.access, ...next, view: currentView() }));
@@ -196,6 +205,7 @@ export default function PortfolioEntry() {
     const back = (event: PageTransitionEvent) => {
       const owner = session.current;
       if (!event.persisted || !owner) return;
+      setLibrary(null); // Its reading stopped with the page.
       if (stillCurrent(owner.access.conversationId)) { reopen(owner.access, resumedComposer(current.current)); return; }
       // A newer visit replaced this conversation in the tab: this page starts fresh too.
       stop(); disownCapsule(); gate.current = 'landing';
@@ -244,6 +254,8 @@ export default function PortfolioEntry() {
       if (catalog && 'kind' in catalog && next.authority.kind === 'ready') next = { ...next, authority: catalog };
       if (refused && next.pending === refused.attempt && refusalCard.current?.contains(document.activeElement)) field.current?.focus({ preventScroll: true });
       update(next);
+      // A renewed identity renews the projects in use, without delaying the conversation.
+      if (catalog && owner.scope && (next.selected.length || next.catalog)) void loadProjects(owner, signal, owner.scope);
     })().finally(() => { if (reading.current?.run === run) reading.current = null; });
     reading.current = { access: owner.access, run };
     // Whatever made the request in progress, it is observed until it settles.
@@ -252,6 +264,45 @@ export default function PortfolioEntry() {
       if (pending && live(owner, signal) && observedWaiting(pending)) void observe(owner, signal, pending);
     });
   }
+  async function loadProjects(owner: Session, signal: AbortSignal, identity: CatalogIdentity) {
+    if (current.current.catalog?.catalogHash === identity.catalogHash) return;
+    const catalog = await readProjects(identity, signal);
+    // A newer identity has its own read, and a late failure never erases a list read meanwhile.
+    if (!live(owner, signal) || (owner.scope && owner.scope.catalogHash !== identity.catalogHash) || current.current.catalog?.catalogHash === identity.catalogHash) return;
+    showProjects(catalog);
+  }
+  // Never an older list in place of one that cannot be read.
+  function showProjects(catalog: ComposerState['catalog']) {
+    update({ ...current.current, catalog });
+    if (!catalog) setLibrary(shown => shown && 'failed');
+  }
+  async function openLibrary() {
+    const owner = session.current, signal = lifecycle.current?.signal;
+    if (!owner || !signal || signal.aborted) return;
+    setViewer(null); setLibrary('open');
+    const found = owner.scope ?? await currentCatalog(signal), identity = owner.scope ?? found;
+    if (!live(owner, signal)) return;
+    if ('kind' in identity) showProjects(null); else await loadProjects(owner, signal, identity);
+  }
+  function closeLibrary(dialog: HTMLDialogElement) {
+    // Escape pressed while writing closes the side panel without leaving the draft.
+    const writing = document.activeElement === field.current;
+    dialog.close(); setLibrary(null);
+    if (!writing) libraryButton.current?.focus({ preventScroll: true });
+  }
+  function remove(resourceId: string, button: HTMLButtonElement) {
+    const buttons = Array.from(tokenRow.current?.querySelectorAll('button') ?? []), index = buttons.indexOf(button);
+    // The next token, else the previous one, else the draft.
+    (buttons[index + 1] ?? buttons[index - 1] ?? field.current)?.focus();
+    update(removeProject(current.current, resourceId));
+  }
+  const shownProjects = useRef(state.selected.length);
+  useLayoutEffect(() => {
+    // A project just added is shown at the end of its row; a removal leaves the row in place.
+    const added = state.selected.length > shownProjects.current;
+    shownProjects.current = state.selected.length;
+    if (added && tokenRow.current) tokenRow.current.scrollLeft = tokenRow.current.scrollWidth;
+  }, [state.selected.length]);
   const observedWaiting = (attempt: Attempt) => current.current.pending === attempt && current.current.phase === 'waiting';
   // While the server reports this request in progress, read at a bounded pace.
   async function observe(owner: Session, signal: AbortSignal, attempt: Attempt) {
@@ -358,7 +409,7 @@ export default function PortfolioEntry() {
   const problem = session.current && !opening ? inputProblem(state, state.authority.kind === 'ready' && !state.pending) : null;
   const sendHint = state.pending ? (waiting(state) ? 'En attente •••' : 'Résultat inconnu') :
     state.authority.kind === 'ready' ? null : {
-      checking: 'Vérification en cours', limit: 'Limite atteinte', scope: 'Documents indisponibles', stale: 'Catalogue modifié',
+      checking: 'Vérification en cours', limit: 'Limite atteinte', scope: 'Documents indisponibles', stale: 'Catalogue modifié', projects: 'Projet indisponible',
       processor: 'Traitement indisponible', access: 'Accès indisponible', busy: 'Conversation occupée',
       unverified: 'Envoi non vérifié', identityUnavailable: 'Identifiant indisponible',
     }[state.authority.kind];
@@ -408,7 +459,7 @@ export default function PortfolioEntry() {
           const refused = notice?.kind === 'refused' && notice.requestId === requestId ? notice.reason : undefined;
           return <div key={requestId} className="turn-focus" data-turn={requestId} data-control="turn" tabIndex={-1}>
             {result ? <AnswerTurn question={question} result={result}
-              headingId={`answer-${requestId}`} viewerAllowed={viewer === requestId} onOpenViewer={() => setViewer(requestId)}
+              headingId={`answer-${requestId}`} viewerAllowed={viewer === requestId} onOpenViewer={() => { setLibrary(null); setViewer(requestId); }}
               reopen={kept?.view?.sources?.turn === requestId && continued.current ? kept.view.sources : undefined}
               retry={{ activate: () => void retry(requestId), blocked: retryReason({ question, result }) }} /> :
             <article className="pending-turn" aria-label="Question envoyée, résultat non confirmé">
@@ -439,13 +490,21 @@ export default function PortfolioEntry() {
       <form className="composer" onSubmit={event => { event.preventDefault(); void send(); }}>
         <label htmlFor="question">{!items.length ? 'Votre première question' : 'Votre prochaine question'}</label>
         {latest && <button type="button" className="read-latest" data-control="read-latest" onClick={() => document.getElementById(`answer-${latest.requestId}`)?.focus()}>Lire le dernier résultat</button>}
+        {state.selected.length > 0 && <ul ref={tokenRow} className="token-row" aria-label="Projets choisis pour la prochaine question">
+          {state.selected.map(({ resourceId, name }) => <li key={resourceId}><span>{name}</span>
+            <button type="button" data-control={`remove-project:${resourceId}`} aria-label={`Retirer ${name}`} onClick={event => remove(resourceId, event.currentTarget)}><span aria-hidden="true">−</span></button></li>)}
+        </ul>}
         <textarea ref={field} id="question" data-control="question" value={state.text} required readOnly={!session.current || opening}
           aria-invalid={!!state.text && !!problem} aria-describedby={problem ? "count input-guidance" : "count"} rows={3}
           onChange={event => update(editDraft(current.current, event.currentTarget.value))} />
         {problem && <p id="input-guidance">{problem}</p>}
-        <div><span className="meta" id="count">{countQuestionCharacters(state.text)} / {max} caractères{sendHint && <small className="send-hint">{sendHint}</small>}</span>
+        <div><button ref={libraryButton} type="button" className="resources" data-control="resources" disabled={!session.current} aria-haspopup="dialog" aria-expanded={library !== null}
+            aria-controls={library ? libraryId : undefined} onClick={() => void openLibrary()}>+ Ressources</button>
+          <span className="meta" id="count">{countQuestionCharacters(state.text)} / {max} caractères{sendHint && <small className="send-hint">{sendHint}</small>}</span>
           <button ref={sendButton} data-control="send" disabled={!canSend(state)}>{rejected ? 'Écarter l’essai précédent et envoyer' : 'Envoyer'}</button></div>
       </form>
+      {library && <ProjectLibrary id={libraryId} panel={panel} catalog={state.catalog} failed={library === 'failed'} selected={state.selected}
+        toggle={project => update(toggleProject(current.current, project))} reload={() => void openLibrary()} close={closeLibrary} />}
     </> : <>
       <h1 ref={heading} tabIndex={-1}>{screen === 'limited' ? 'Limite de création atteinte' : 'Accès à la conversation'}</h1>
       {screen === 'limited' ? <><p>Reprise autorisée à partir du <time dateTime={resume}>{new Date(resume).toLocaleString('fr-FR', { timeZone: 'UTC' })} UTC</time>.</p><a href="/">Retour à l’entrée sans créer de conversation</a></> : screen === 'rejected' ? <><p>La conversation n’a pas été créée. Aucune question envoyée.</p><a href="/">Retour à l’entrée</a></> : <>

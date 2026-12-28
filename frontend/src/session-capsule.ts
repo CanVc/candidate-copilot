@@ -1,36 +1,41 @@
-import { credentials, exact, globalScope, object, validDate } from './entry-transport';
-import { publicString } from '../../src/shared/public-catalog';
-import type { Attempt, ComposerState, DirectAttempt, Rejection } from './composer-state';
+import { credentials, exact, object, submittedScope, validDate } from './entry-transport';
+import { jcs, publicString, stringSet } from '../../src/shared/public-catalog';
+import type { Attempt, ChosenProject, ComposerState, DirectAttempt, Rejection } from './composer-state';
 import { isReadingView, type ReadingView } from './reading-view';
 import type { CreatedConversation } from '../../src/shared/conversation';
 
 // What this tab keeps so that a reload continues its conversation: access, the
-// exact pending request, one rejected question, the draft and where the visitor
-// was reading (references only). Never an answer,
+// exact pending request, one rejected question, the draft, the projects chosen for
+// the next questions and where the visitor was reading (references only). Never an answer,
 // an excerpt or the transcript: those are read again from the server.
-export type Capsule = Pick<ComposerState, 'pending' | 'rejected' | 'text' | 'revision' | 'refusedLength'> & { access: CreatedConversation; view: ReadingView | null };
-const version = 2;
+export type Capsule = Pick<ComposerState, 'pending' | 'rejected' | 'text' | 'revision' | 'refusedLength' | 'selected'> & { access: CreatedConversation; view: ReadingView | null };
+const version = 3;
 const capsuleKey = 'candidate-copilot.conversation', departureKey = 'candidate-copilot.departure';
 
 const hex = (value: unknown, length: RegExp): value is string => typeof value === 'string' && length.test(value);
 const identifier = (value: unknown): value is string => { try { return !!publicString(value); } catch { return false; } };
 const integer = (value: unknown, least: number): value is number => Number.isSafeInteger(value) && (value as number) >= least;
+// Canonical, as claimed: anything else would not match the recorded question.
+const projectIds = (value: unknown): value is string[] => { try { return Array.isArray(value) && jcs(stringSet(value)) === jcs(value); } catch { return false; } };
+const chosenProjects = (value: unknown): value is ChosenProject[] => Array.isArray(value) &&
+  value.every(project => object(project) && exact(project, ['resourceId', 'name']) && identifier(project.resourceId) && identifier(project.name)) &&
+  new Set(value.map(project => project.resourceId)).size === value.length;
 function decodeAttempt(value: unknown, conversationId: string): Attempt | null {
   if (!object(value) || value.conversationId !== conversationId || !object(value.body) || !identifier(value.body.requestId)) return null;
   const { body } = value, requestId = value.body.requestId;
   if (exact(value, ['conversationId', 'body', 'question', 'scope'])) {
-    if (!exact(body, ['requestId', 'retryOfRequestId']) || !identifier(body.retryOfRequestId) || typeof value.question !== 'string' || !globalScope(value.scope)) return null;
+    if (!exact(body, ['requestId', 'retryOfRequestId']) || !identifier(body.retryOfRequestId) || typeof value.question !== 'string' || !submittedScope(value.scope)) return null;
     return { conversationId, body: { requestId, retryOfRequestId: body.retryOfRequestId }, question: value.question, scope: value.scope };
   }
   const { selection } = body;
   if (!exact(value, ['conversationId', 'revision', 'body']) || !integer(value.revision, -1) || !exact(body, ['requestId', 'question', 'selection']) ||
       typeof body.question !== 'string' || !object(selection) || !exact(selection, ['catalogRevision', 'catalogHash', 'resourceIds']) ||
       !hex(selection.catalogRevision, /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/) || !hex(selection.catalogHash, /^[a-f0-9]{64}$/) ||
-      !Array.isArray(selection.resourceIds) || selection.resourceIds.length) return null;
+      !projectIds(selection.resourceIds)) return null;
   return { conversationId, revision: value.revision, body: { requestId, question: body.question,
-    selection: { catalogRevision: selection.catalogRevision, catalogHash: selection.catalogHash, resourceIds: [] } } };
+    selection: { catalogRevision: selection.catalogRevision, catalogHash: selection.catalogHash, resourceIds: selection.resourceIds } } };
 }
-const reasons: ReadonlyArray<unknown> = ['unverified', 'access', 'scope', 'stale', 'busy', 'limit', 'processor', 'invalid'] satisfies Rejection['kind'][];
+const reasons: ReadonlyArray<unknown> = ['unverified', 'access', 'scope', 'stale', 'projects', 'busy', 'limit', 'processor', 'invalid'] satisfies Rejection['kind'][];
 function decodeRejected(value: unknown, conversationId: string): { attempt: DirectAttempt; reason: Rejection } | null {
   if (!object(value) || !exact(value, ['attempt', 'reason']) || !object(value.reason) || !reasons.includes(value.reason.kind)) return null;
   const { reason } = value, attempt = decodeAttempt(value.attempt, conversationId);
@@ -38,20 +43,20 @@ function decodeRejected(value: unknown, conversationId: string): { attempt: Dire
   if (!exact(reason, ['kind']) && !(reason.kind === 'processor' && exact(reason, ['kind', 'resumeAt']) && validDate(reason.resumeAt))) return null;
   return { attempt, reason: reason as Rejection };
 }
-export function encodeCapsule({ access, pending, rejected, text, revision, refusedLength, view }: Capsule): string {
-  return JSON.stringify({ version, access, pending, rejected, text, revision, refusedLength, view });
+export function encodeCapsule({ access, pending, rejected, text, revision, refusedLength, selected, view }: Capsule): string {
+  return JSON.stringify({ version, access, pending, rejected, text, revision, refusedLength, selected, view });
 }
 // Anything unexpected in the conversation's state invalidates it all: never a partial one.
 export function decodeCapsule(raw: string | null): Capsule | null {
   let value: unknown;
   try { value = JSON.parse(raw ?? 'null'); } catch { return null; }
-  if (!object(value) || !exact(value, ['version', 'access', 'pending', 'rejected', 'text', 'revision', 'refusedLength', 'view']) || value.version !== version ||
-      !credentials(value.access) || typeof value.text !== 'string' || !integer(value.revision, 0) || (value.refusedLength !== null && !integer(value.refusedLength, 1))) return null;
-  const { access, text, revision, refusedLength, view } = value;
+  if (!object(value) || !exact(value, ['version', 'access', 'pending', 'rejected', 'text', 'revision', 'refusedLength', 'selected', 'view']) || value.version !== version ||
+      !credentials(value.access) || typeof value.text !== 'string' || !integer(value.revision, 0) || (value.refusedLength !== null && !integer(value.refusedLength, 1)) || !chosenProjects(value.selected)) return null;
+  const { access, text, revision, refusedLength, selected, view } = value;
   const pending = value.pending === null ? null : decodeAttempt(value.pending, access.conversationId);
   const rejected = value.rejected === null ? null : decodeRejected(value.rejected, access.conversationId);
   if ((value.pending !== null && !pending) || (value.rejected !== null && !rejected)) return null;
-  return { access, pending, rejected, text, revision, refusedLength, view: isReadingView(view) ? view : null }; // Losing the place never loses the conversation.
+  return { access, pending, rejected, text, revision, refusedLength, selected, view: isReadingView(view) ? view : null }; // Losing the place never loses the conversation.
 }
 
 // A reload, and only a reload, continues the conversation. sessionStorage is also

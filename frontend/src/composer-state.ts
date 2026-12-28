@@ -1,18 +1,22 @@
 import { countQuestionCharacters, DEFAULT_ADMISSION_LIMITS, type AdmittedMessage, type CatalogIdentity, type SubmittedScope } from '../../src/shared/conversation-admission';
 import { excerptContentCheck, isRetryableFailure, parseLineLocation, type ConversationResult, type SourceExcerpt } from '../../src/shared/conversation-result';
-import { jcs, validUnicode } from '../../src/shared/public-catalog';
+import { jcs, stringSet, validUnicode, type PublicResource } from '../../src/shared/public-catalog';
 
 // The browser's whole conversation state. The server decides the fate of every
 // request; the browser only displays what it was told. At most one request is
 // pending, and only « Obtenir la réponse » can establish an unknown fate.
-export type Block = { kind: 'unverified' | 'access' | 'scope' | 'stale' | 'busy' | 'limit' } | { kind: 'processor'; resumeAt?: string };
+// 'projects': a chosen project is not in the current catalog; the whole question was refused.
+export type Block = { kind: 'unverified' | 'access' | 'scope' | 'stale' | 'projects' | 'busy' | 'limit' } | { kind: 'processor'; resumeAt?: string };
 export type Authority = Block | { kind: 'ready' | 'checking' | 'identityUnavailable' };
 // Why the service did not admit a request. 'invalidRetry' only describes a retry.
 export type Rejection = Block | { kind: 'invalid' } | { kind: 'invalidRetry' };
 export type DirectAttempt = Readonly<{
   conversationId: string; revision: number;
-  body: Readonly<{ requestId: string; question: string; selection: Readonly<CatalogIdentity & { resourceIds: readonly [] }> }>;
+  body: Readonly<{ requestId: string; question: string; selection: Readonly<CatalogIdentity & { resourceIds: readonly string[] }> }>;
 }>;
+// The projects of one verified public catalog, and those chosen for the next questions.
+export type ChosenProject = Readonly<Pick<PublicResource, 'resourceId' | 'name'>>;
+export type ProjectCatalog = Readonly<{ catalogHash: string; projects: ReadonlyArray<Pick<PublicResource, 'resourceId' | 'name' | 'description'>> }>;
 export type RetryAttempt = Readonly<{
   conversationId: string;
   body: Readonly<{ requestId: string; retryOfRequestId: string }>;
@@ -26,7 +30,8 @@ export function matchesAttemptResult(attempt: Attempt, result: Pick<Conversation
   if (result.requestId !== attempt.body.requestId) return false;
   if (isRetry(attempt)) return result.retryOfRequestId === attempt.body.retryOfRequestId && jcs(result.submittedScope) === jcs(attempt.scope);
   const { selection } = attempt.body;
-  return result.retryOfRequestId === undefined && result.submittedScope.catalogHash === selection.catalogHash && result.submittedScope.catalogRevision === selection.catalogRevision;
+  return result.retryOfRequestId === undefined && result.submittedScope.catalogHash === selection.catalogHash && result.submittedScope.catalogRevision === selection.catalogRevision &&
+    jcs(result.submittedScope.resources.map(r => r.resourceId)) === jcs(stringSet([...selection.resourceIds]));
 }
 export type ReceivedTurn = { question: string; result: ConversationResult; readonly createdAt?: string };
 // A row of the canonical transcript. createdAt is absent only on a POST result
@@ -50,6 +55,9 @@ export interface ComposerState {
   authority: Authority;
   text: string;
   revision: number;
+  // Only for the next questions, in the order chosen. Kept after a send, until removed.
+  selected: readonly ChosenProject[];
+  catalog: ProjectCatalog | null;
   rows: TranscriptRow[];
   pending: Attempt | null;
   phase: Phase;
@@ -64,14 +72,18 @@ export interface ComposerState {
 export type View = { rows: TranscriptRow[]; authority: Block | { kind: 'ready' } };
 export type Refused = { attempt: DirectAttempt; previousRefusedLength: number | null };
 
-export const emptyComposer = (text = ''): ComposerState => ({ authority: { kind: 'checking' }, text, revision: 0, rows: [],
+export const emptyComposer = (text = ''): ComposerState => ({ authority: { kind: 'checking' }, text, revision: 0, selected: [], catalog: null, rows: [],
   pending: null, phase: 'sending', rejected: null, lastRejection: null, refusedLength: null, notice: null, unread: false });
 // The same tab after a reload: only what it kept, whose fate the server must first tell.
-export const restoredComposer = ({ pending, rejected, text, revision, refusedLength }: Pick<ComposerState, 'pending' | 'rejected' | 'text' | 'revision' | 'refusedLength'>): ComposerState =>
-  ({ ...emptyComposer(text), pending, phase: 'unknown', rejected, revision, refusedLength, unread: true });
+export const restoredComposer = ({ pending, rejected, text, revision, refusedLength, selected }: Pick<ComposerState, 'pending' | 'rejected' | 'text' | 'revision' | 'refusedLength' | 'selected'>): ComposerState =>
+  ({ ...emptyComposer(text), pending, phase: 'unknown', rejected, revision, refusedLength, selected, unread: true });
 // The same live page, brought back after its requests were abandoned.
 export const resumedComposer = (state: ComposerState): ComposerState => ({ ...state, phase: state.pending ? 'unknown' : state.phase, authority: { kind: 'checking' } });
 export const editDraft = (state: ComposerState, text: string): ComposerState => ({ ...state, text, revision: state.revision + 1 });
+// One project at a time. The draft, its revision and every sent question stay as they are.
+export const removeProject = (state: ComposerState, resourceId: string): ComposerState => ({ ...state, selected: state.selected.filter(project => project.resourceId !== resourceId) });
+export const toggleProject = (state: ComposerState, { resourceId, name }: ChosenProject): ComposerState =>
+  state.selected.some(project => project.resourceId === resourceId) ? removeProject(state, resourceId) : { ...state, selected: [...state.selected, { resourceId, name }] };
 export function inputProblem({ text, refusedLength }: Pick<ComposerState, 'text' | 'refusedLength'>, required = true) {
   const length = countQuestionCharacters(text);
   if (length > DEFAULT_ADMISSION_LIMITS.maxQuestionCharacters) return 'Raccourcissez la question avant l’envoi.';
@@ -84,7 +96,7 @@ export const waiting = (state: Pick<ComposerState, 'pending' | 'phase'>) => !!st
 // Every block that can lift offers « Vérifier à nouveau » (a read, never a send).
 // Only a reached question limit and a lost access are final. A pending question is
 // recovered by « Obtenir la réponse » instead, once the transcript has been read.
-const liftable: ReadonlyArray<Authority['kind']> = ['busy', 'unverified', 'processor', 'scope', 'stale'];
+const liftable: ReadonlyArray<Authority['kind']> = ['busy', 'unverified', 'processor', 'scope', 'stale', 'projects'];
 export const canVerify = (state: Pick<ComposerState, 'pending' | 'authority' | 'unread'>) => (!state.pending || state.unread) && liftable.includes(state.authority.kind);
 export const completedTurns = (rows: readonly TranscriptRow[]): ReceivedTurn[] =>
   rows.flatMap(row => row.result ? [{ question: row.question, ...(row.createdAt !== undefined && { createdAt: row.createdAt }), result: row.result }] : []);
@@ -100,7 +112,7 @@ export function claim(state: ComposerState, conversationId: string, scope: Catal
   if (!canSend(state)) return state;
   const requestId = newRequestId();
   if (!requestId) return { ...state, authority: { kind: 'identityUnavailable' }, lastRejection: null };
-  const selection = Object.freeze({ ...scope, resourceIds: Object.freeze([] as const) });
+  const selection = Object.freeze({ ...scope, resourceIds: Object.freeze(stringSet(state.selected.map(project => project.resourceId))) });
   const body = Object.freeze({ requestId, question: state.text, selection });
   return { ...capture(state, Object.freeze({ conversationId, revision: state.revision, body })), text: '', rejected: null, lastRejection: null };
 }
@@ -108,8 +120,8 @@ export function claim(state: ComposerState, conversationId: string, scope: Catal
 export function retryBlock(state: ComposerState, turn: ReceivedTurn): 'pending' | 'invalid' | Authority['kind'] | null {
   if (state.pending) return 'pending';
   const { kind } = state.authority;
-  // A stale direct selection does not concern a retry, which reuses the original scope.
-  if (kind !== 'ready' && kind !== 'stale') return kind;
+  // The next questions' catalog and projects do not concern a retry, which reuses the original scope.
+  if (kind !== 'ready' && kind !== 'stale' && kind !== 'projects') return kind;
   return countQuestionCharacters(turn.question) > DEFAULT_ADMISSION_LIMITS.maxQuestionCharacters ? 'invalid' : null;
 }
 export function claimRetry(state: ComposerState, conversationId: string, retryOfRequestId: string): ComposerState {
@@ -134,8 +146,8 @@ function recordedAttempt(conversationId: string, row: TranscriptRow): Attempt {
   if (row.retryOfRequestId !== undefined) {
     return Object.freeze({ conversationId, body: Object.freeze({ requestId: row.requestId, retryOfRequestId: row.retryOfRequestId }), question: row.question, scope: row.submittedScope });
   }
-  const { catalogRevision, catalogHash } = row.submittedScope;
-  const selection = Object.freeze({ catalogRevision, catalogHash, resourceIds: Object.freeze([] as const) });
+  const { catalogRevision, catalogHash, resources } = row.submittedScope;
+  const selection = Object.freeze({ catalogRevision, catalogHash, resourceIds: Object.freeze(resources.map(r => r.resourceId)) });
   return Object.freeze({ conversationId, revision: -1, body: Object.freeze({ requestId: row.requestId, question: row.question, selection }) });
 }
 // Only the owner of the POST in flight settles it.
@@ -291,7 +303,8 @@ export function coherentHistory(turns: readonly ReceivedTurn[], appended: readon
   const hashByRevisionChunk = new Map<string, string>(), fileByRevisionDocument = new Map<string, SourceExcerpt>();
   const documentByRevisionPath = new Map<string, string>();
   const prior = new Map<string, HistoryRow>();
-  const catalogs = new Map<string, { revision: string; docs: Set<string> }>();
+  // One catalog has one revision, one document list and one definition of each project.
+  const catalogs = new Map<string, { revision: string; all: Set<string> | null; seen: Set<string>; projects: Map<string, string> }>();
   function fresh(ids: Set<string>, id: string) {
     if (ids.has(id)) return false;
     ids.add(id); return true;
@@ -304,11 +317,17 @@ export function coherentHistory(turns: readonly ReceivedTurn[], appended: readon
     }
     prior.set(requestId, row);
     if (!fresh(requests, requestId) || !fresh(messages, messageId)) return false;
-    const { catalogRevision, catalogHash, eligibleDocumentIds } = submittedScope;
-    const known = catalogs.get(catalogHash);
-    if (!known) catalogs.set(catalogHash, { revision: catalogRevision, docs: new Set(eligibleDocumentIds) });
-    else if (known.revision !== catalogRevision || known.docs.size !== eligibleDocumentIds.length ||
-      eligibleDocumentIds.some(id => !known.docs.has(id))) return false;
+    const { catalogRevision, catalogHash, eligibleDocumentIds, mode, resources } = submittedScope;
+    const known = catalogs.get(catalogHash) ?? { revision: catalogRevision, all: null, seen: new Set<string>(), projects: new Map<string, string>() };
+    catalogs.set(catalogHash, known);
+    for (const id of eligibleDocumentIds) known.seen.add(id);
+    if (mode === 'global_public') known.all ??= new Set(eligibleDocumentIds);
+    if (known.revision !== catalogRevision || (known.all && (known.seen.size !== known.all.size || (mode === 'global_public' && known.all.size !== eligibleDocumentIds.length)))) return false;
+    for (const project of resources) {
+      const definition = jcs(project);
+      if ((known.projects.get(project.resourceId) ?? definition) !== definition) return false;
+      known.projects.set(project.resourceId, definition);
+    }
     return !result || (fresh(answers, result.answerId) && result.blocks.every(b => fresh(blocks, b.blockId)) &&
       result.sourceExcerpts.every(source => {
         if (!fresh(excerpts, source.sourceExcerptId)) return false;
