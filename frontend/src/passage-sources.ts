@@ -33,3 +33,13 @@ export function passageFiles(block: AnswerBlock, byId: ReadonlyMap<string, Saved
     return { ...file, title: `${file.title} — ${details.join(' · ')}` };
   });
 }
+
+// Display only: hides Markdown signs (headings, quotes, bold, links between sheets), never words. The saved excerpt is unchanged.
+export function readableExcerpt(excerpt: string) {
+  // Code keeps its characters: fenced blocks here, inline spans below.
+  return excerpt.split(/(^ {0,3}(?:`{3,}|~{3,})[^]*?^ {0,3}(?:`{3,}|~{3,})[ \t]*$)/m).map((part, i) => i % 2 ? part : part
+    .replace(/^ {0,3}(?:>[ \t]?)+/gm, '')
+    .replace(/^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/gm, '$1')
+    .replace(/(`+)[^`]+\1|\[([^\]\n]+)\]\((?![a-z][a-z\d+.-]*:|\/\/)[^()\s]+\)/gi, (all, _code, label?: string) => label ?? all)
+    .replace(/(`+)[^`]+\1|\*\*(?=\S)((?:(?!\n[ \t]*\n)[^])+?)(?<=\S)\*\*/g, (all, _code, bold?: string) => bold ?? all)).join('');
+}

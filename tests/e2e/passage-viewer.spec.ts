@@ -39,6 +39,7 @@ test('keyboard: saved passage only, one non-displacing margin panel, replacement
   const answer = page.locator('.answer-turn'), geometry = await answer.boundingBox();
   await page.keyboard.press('Enter'); const viewer = page.getByRole('dialog');
   await expect(viewer).toHaveClass(/margin-panel/); expect(await answer.boundingBox()).toEqual(geometry);
+  expect(await viewer.getByRole('button', { name: 'Fermer' }).evaluate(el => { const range = (globalThis as any).document.createRange(); range.selectNodeContents(el); return range.getClientRects().length; })).toBe(1); // One line.
   expect((await viewer.boundingBox())!.x).toBeGreaterThan(geometry!.x + geometry!.width);
   await expect(viewer.getByRole('button', { name: 'Titre partagé <img>' })).toHaveAttribute('aria-expanded', 'true');
   await expect(viewer.locator('blockquote:visible')).toHaveText(['Saved English excerpt s2', 'Saved English excerpt s1']);

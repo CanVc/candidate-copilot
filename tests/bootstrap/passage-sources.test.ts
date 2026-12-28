@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { passageFiles, savedIndex } from '../../frontend/src/passage-sources';
+import { passageFiles, readableExcerpt, savedIndex } from '../../frontend/src/passage-sources';
 import { historical } from './passage-sources.fixture';
 
 it('projects response-local edges in saved order, not excerpt array order or title order', () => {
@@ -20,4 +20,10 @@ it('does not merge distinct saved documents that have the same title', () => {
   const files = passageFiles(historical.blocks[0]!, savedIndex(sources));
   expect(files).toHaveLength(4);
   expect(new Set(files.map(f => f.title)).size).toBe(4);
+});
+it('hides Markdown signs from a displayed excerpt without losing a word or touching code and addresses', () => {
+  expect(readableExcerpt('# Titre #\n\n> **AVERTISSEMENT.** Fiction\n> suite\n\nVoir la [fiche](mission.md) et **deux\nlignes**.\n'))
+    .toBe('Titre\n\nAVERTISSEMENT. Fiction\nsuite\n\nVoir la fiche et deux\nlignes.\n');
+  const kept = 'C# et #1, 2 ** 3, a > b, `**code**`, `[x](y.md)`, [site](https://example.org/a)\n\n```sh\n# commentaire\n> sortie **brute**\n```\n';
+  expect(readableExcerpt(kept)).toBe(kept);
 });

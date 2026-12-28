@@ -7,6 +7,7 @@ import { chunkDocument } from '../../tools/public-content/chunk';
 import { test, expect } from './local-fixture';
 import { counts, fixtureDb, free, root, start, status, url } from './portfolio-entry-local';
 import { validateConversationResult, type ConversationResult, type SourceExcerpt } from '../../src/shared/conversation-result';
+import { readableExcerpt } from '../../frontend/src/passage-sources';
 import { messageTransportWaitMs } from '../../frontend/src/message-transport';
 import type { ConversationView, CreatedConversation } from '../../src/shared/conversation';
 
@@ -375,7 +376,7 @@ for (const mode of ['middle', 'failed'] as const) {
       expect(source!.location).toContain(';context:');
       await page.getByRole('button', { name: source!.sourceTitle }).click();
       const viewer = page.getByRole('dialog');
-      expect(await viewer.locator('blockquote').textContent()).toBe(source!.excerpt);
+      expect(await viewer.locator('blockquote').textContent()).toBe(readableExcerpt(source!.excerpt));
       await expect(viewer.locator('blockquote')).toContainText('inventé et sans rapport avec BC');
       await expect(viewer.getByRole('heading', { name: source!.sectionTitle! })).toBeVisible();
       for (const [label, value] of Object.entries({ Fichier: source!.sourcePath, Révision: source!.sourceRevision,
@@ -427,12 +428,12 @@ test('two simulated D1 turns: delayed completion leaves the earlier source open;
   expect(one.blocks[0]!.text).not.toBe(two.blocks[0]!.text);
   expect(one.sourceExcerpts[0]!.excerpt).not.toBe(two.sourceExcerpts[0]!.excerpt);
   await expect(page.locator('.answer-passage > p')).toHaveText([one.blocks[0]!.text, two.blocks[0]!.text]);
-  expect(await viewer.locator('blockquote').textContent()).toBe(one.sourceExcerpts[0]!.excerpt);
+  expect(await viewer.locator('blockquote').textContent()).toBe(readableExcerpt(one.sourceExcerpts[0]!.excerpt));
   const first = page.locator('.file-token').first(), second = page.locator('.file-token').last();
   const firstId = await viewer.getAttribute('id'); expect(firstId).toBeTruthy(); await expect(first).toHaveAttribute('aria-controls', firstId!);
   await expect(second).not.toHaveAttribute('aria-controls');
   await second.click(); await expect(viewer).toHaveCount(1);
-  expect(await viewer.locator('blockquote').textContent()).toBe(two.sourceExcerpts[0]!.excerpt);
+  expect(await viewer.locator('blockquote').textContent()).toBe(readableExcerpt(two.sourceExcerpts[0]!.excerpt));
   const secondId = await viewer.getAttribute('id'); expect(secondId).toBeTruthy(); expect(secondId).not.toBe(firstId);
   await expect(second).toHaveAttribute('aria-controls', secondId!); await expect(first).not.toHaveAttribute('aria-controls');
   await page.getByRole('button', { name: 'Lire le dernier résultat' }).click();
@@ -606,6 +607,26 @@ for (const [code, httpStatus, reason, timed] of [
     await expect(page.locator('.answer-turn .sent-question')).toHaveText(draft); await counts(local, 1, 1);
   } finally { await page.close(); }
 });
+
+for (const [name, width, height] of [['computer', 1440, 500], ['phone', 390, 664]] as const) {
+  test(`${name}: at the end of the conversation, each answer shows its beginning; a visitor who scrolled up is not moved`, async ({ local, page }) => {
+    await start(local, 'slow'); await page.setViewportSize({ width, height }); await page.goto(url); await free(page).click();
+    const field = page.getByRole('textbox'), send = page.getByRole('button', { name: 'Envoyer' }), pane = page.locator('.reading-pane');
+    const scroll = (end: boolean) => pane.evaluate((el, value) => { const node = el as unknown as { scrollTop: number; scrollHeight: number }; node.scrollTop = value ? node.scrollHeight : 0; }, end);
+    const top = () => pane.evaluate(el => (el as unknown as { scrollTop: number }).scrollTop);
+    const answers = page.locator('.saved-answer h2');
+    for (let count = 1; count <= 3; count++) {
+      if (count > 1) await scroll(true);
+      await field.fill(`Question ${count} ?`); await expect(send).toBeEnabled(); await send.click();
+      await expect(page.locator('.pending-turn')).toBeInViewport({ ratio: 1 });
+      await field.fill('Un brouillon\nqui grandit\npendant l’attente'); // The reading pane shrinks: still following.
+      await expect(answers).toHaveCount(count, { timeout: 8000 });
+      await expect(answers.last()).toBeInViewport({ ratio: 1 }); await expect(field).toBeFocused();
+    }
+    await scroll(true); await field.fill('Une dernière ?'); await expect(send).toBeEnabled(); await send.click(); await expect(page.locator('.pending-turn')).toBeInViewport();
+    await scroll(false); await expect(answers).toHaveCount(4, { timeout: 8000 }); expect(await top()).toBe(0);
+  });
+}
 
 test('on a phone held sideways, no control of the composer covers another', async ({ local, page }) => {
   await start(local); await page.goto(url); await free(page).click(); const form = page.locator('.composer');
@@ -1043,7 +1064,7 @@ for (const receipt of ['stale-conflict', 'stale-compatible', 'excerpt-conflict',
     await page.locator('.answer-turn .file-token').first().click();
     const viewer = page.getByRole('dialog'), original = first.sourceExcerpts[0]!;
     await expect(viewer.locator('h4')).toHaveText(original.sectionTitle!);
-    expect(await viewer.locator('blockquote').textContent()).toBe(original.excerpt);
+    expect(await viewer.locator('blockquote').textContent()).toBe(readableExcerpt(original.excerpt));
     await expect(viewer.locator('.meta')).toContainText(original.location);
   }
   expect(traffic).toEqual(saved ? ['POST', 'GET'] : ['POST']);

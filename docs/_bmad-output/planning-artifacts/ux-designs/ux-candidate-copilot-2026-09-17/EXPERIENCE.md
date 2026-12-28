@@ -90,7 +90,7 @@ The following runtime behaviors are inherited from [architecture](../../architec
 
 - Click/tap activates questions, resource controls, passage citations and privacy; ordinary keyboard activation must provide equivalents. No hover-dependent essential information.
 - Closing source/resource surfaces restores focus without forcing scroll. Resource selection stays open for further immediate changes; no batch confirmation.
-- Never pull a visitor who scrolled up back to the latest turn when an answer arrives. Opening/closing panels must not reflow chat or disrupt reading position. Placement when already following the latest turn remains unspecified.
+- Never pull a visitor who scrolled up back to the latest turn when an answer arrives. Opening/closing panels must not reflow chat or disrupt reading position. When the visitor is already at the end of the conversation, the arriving answer is shown from its beginning (BC decision, 2026-12-28).
 - Active-token horizontal scrolling is distinct from historical mobile wrapping. Exact overflow cue, composer cap, internal scroll and virtual-keyboard behavior remain deferred; no measured GPT dimensions are adopted.
 - Snapshot selected resources at submission. In-flight work and recovery retain that original immutable scope; current composer edits prepare only a future explicit send.
 

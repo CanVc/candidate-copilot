@@ -3,7 +3,7 @@ import { isRetryableFailure } from '../../src/shared/conversation-result';
 import type { ChosenProject } from './composer-state';
 import type { OpenSources } from './reading-view';
 import { fitsPanel, Surface, usePanel } from './Surface';
-import { passageFiles, savedIndex, type PassageFile, type SavedAnswer, type SavedExcerpt } from './passage-sources';
+import { passageFiles, readableExcerpt, savedIndex, type PassageFile, type SavedAnswer, type SavedExcerpt } from './passage-sources';
 
 const labels = { answered: 'Réponse', partial: 'Réponse partielle', clarification: 'Demande de précision', refused: 'Refus', failed: 'Échec du traitement' };
 const fileCount = (n: number) => `${n} fichier${n === 1 ? '' : 's'} source${n === 1 ? '' : 's'}`;
@@ -11,7 +11,7 @@ const fileCount = (n: number) => `${n} fichier${n === 1 ? '' : 's'} source${n ==
 function Excerpt({ source }: { source: SavedExcerpt }) {
   return <section className="saved-excerpt">
     {source.sectionTitle !== null && <h4>{source.sectionTitle}</h4>}
-    <blockquote>{source.excerpt}</blockquote>
+    <blockquote>{readableExcerpt(source.excerpt)}</blockquote>
     <dl className="meta">{Object.entries({ Fichier: source.sourcePath, Révision: source.sourceRevision, Emplacement: source.location,
       Document: source.documentId, Fragment: source.sourceChunkId, Empreinte: source.contentHash }).map(([label, value]) =>
       <div key={label}><dt>{label}</dt><dd>{value ?? 'Non disponible'}</dd></div>)}</dl>

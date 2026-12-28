@@ -6,7 +6,7 @@ import { canSend, canVerify, capturedQuestion, claim, claimRecovery, claimRetry,
 import { createEntry, currentCatalog, endOpening, observationIntervalMs, observationWindowMs, readConversation, readProjects, receiveOpening, submitAttempt } from './entry-transport';
 
 import { arrive, clearCapsule, disownCapsule, markDeparture, saveCapsule, stillCurrent } from './session-capsule';
-import { captureView, restoreCaret, restoreFocus, restoreReading } from './reading-position';
+import { atEnd, captureView, revealAnswer, restoreCaret, restoreFocus, restoreReading } from './reading-position';
 import type { ReadingView } from './reading-view';
 import { AnswerTurn, QuestionProjects } from './AnswerTurn';
 import { ProjectLibrary } from './ProjectLibrary';
@@ -157,6 +157,22 @@ export default function PortfolioEntry() {
     // The sources reopen just after this layout.
     requestAnimationFrame(() => { if (pane.current) restoreFocus(pane.current, view.focus); });
   }, [state.unread]);
+  // Whether the visitor was at the end of the conversation when they last scrolled: a draft that grows since does not change it.
+  const following = useRef(false);
+  const shown = useRef({ pending: state.pending?.body.requestId, rows: state.rows.length, unread: state.unread });
+  useLayoutEffect(() => {
+    const node = pane.current, before = shown.current, sent = state.pending?.body.requestId;
+    shown.current = { pending: sent, rows: state.rows.length, unread: state.unread };
+    if (!node || (sent === before.pending && state.rows.length === before.rows && state.unread === before.unread)) return;
+    // Nothing moves for a visitor who scrolled up, who reads sources, or whose position a reload just restored.
+    if (!state.unread && !before.unread && !node.querySelector('dialog[open]')) {
+      const answered = before.pending !== sent && state.rows.some(row => row.requestId === before.pending && row.status === 'completed');
+      if (answered && following.current) revealAnswer(node, before.pending!);
+      // The first question has nothing above it to go on reading.
+      else if (sent && sent !== before.pending && (following.current || !state.rows.length)) node.scrollTop = node.scrollHeight;
+    }
+    following.current = atEnd(node);
+  }, [state]);
   useLayoutEffect(() => {
     const previous = focusBeforeDenial.current;
     if (previous && !previous.isConnected && document.activeElement === document.body) returnLink.current?.focus({ preventScroll: true });
@@ -448,7 +464,7 @@ export default function PortfolioEntry() {
       </section>
       {screen === 'creating' && <p role="status">Ouverture de la conversation…</p>}
     </> : screen === 'conversation' ? <>
-      <div className="reading-pane" ref={pane}>
+      <div className="reading-pane" ref={pane} onScroll={event => { if (event.target === event.currentTarget) following.current = atEnd(event.currentTarget); }}>
         <header className="identity"><span className="badge" aria-hidden="true">BC</span><div>
           <h1 tabIndex={-1} ref={heading}>BC — nom non renseigné</h1>
           <p>Fonction non renseignée</p><p className="meta">Lieu non renseigné</p>

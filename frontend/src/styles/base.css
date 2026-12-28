@@ -109,6 +109,7 @@ html { scrollbar-gutter: stable; }
 .modal-sheet::backdrop { background: rgb(25 33 29 / .35); }
 html:has(.modal-sheet:modal) { overflow: hidden; }
 .viewer-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
+.viewer-head button { flex: none; } /* Its label never breaks inside a word. */
 .viewer-head h2, .file-row h3, .saved-excerpt h4, .file-row p { margin: 0; }
 .file-row { border-top: 1px solid var(--line); padding-top: .8rem; margin-top: .8rem; }
 .file-row button { width: 100%; text-align: start; overflow-wrap: anywhere; }

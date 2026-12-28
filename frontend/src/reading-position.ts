@@ -49,3 +49,13 @@ export function restoreFocus(pane: HTMLElement, focus: ReadingView['focus']) {
   const target = all(turn ?? document.body, '[data-control]').find(part => part.dataset.control === focus.control && visible(part));
   (target ?? (dialog ? null : turn))?.focus({ preventScroll: true });
 }
+// Following the conversation: nothing, or almost nothing, is left to read below.
+export const atEnd = (pane: HTMLElement) => pane.scrollHeight - pane.clientHeight - pane.scrollTop <= 32;
+// A new answer is read from its question, or from its own start when the question fills the pane.
+export function revealAnswer(pane: HTMLElement, requestId: string) {
+  const turn = all(pane, '[data-turn]').find(part => part.dataset.turn === requestId), answer = turn?.querySelector('.saved-answer');
+  if (!turn || !answer) return;
+  const start = answer.getBoundingClientRect().top - turn.getBoundingClientRect().top;
+  const target = start > pane.clientHeight / 2 ? answer : turn;
+  pane.scrollTop += target.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+}
