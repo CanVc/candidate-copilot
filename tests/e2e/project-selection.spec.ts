@@ -106,6 +106,50 @@ test('« Réessayer » and ↻ keep the failed question’s projects while other
   await expect(page.locator('.turn-notice')).toHaveText('Le réessai n’a pas été envoyé. Les documents ou projets de cette question ne sont plus disponibles.');
   await expect(page.locator('.answer-turn')).toHaveCount(3); await expect(field(page)).toHaveValue('La suivante'); await counts(local, 1, 3);
 });
+test('a withdrawn project stays visible and blocks the send until it is removed; a renamed one takes its new name', async ({ local, page }) => {
+  await start(local, true, 'projects'); await enter(page); const posts: Array<{ selection: { resourceIds: string[] } }> = [];
+  page.on('request', request => { if (request.method() === 'POST' && request.url().endsWith('/messages')) posts.push(request.postDataJSON()); });
+  await open(page).click(); await choice(page, names.reserves).click(); await choice(page, names.loans).click(); await page.keyboard.press('Escape');
+  await fixtureDb(local, 'replace-fewer-projects'); await field(page).fill('Une question ?'); await send(page).click(); await expect(page.locator('.send-hint')).toHaveText('Catalogue modifié');
+  // A check that reads the new identity but not the conversation leaves nothing half known: the next one completes it.
+  await page.route('**/api/conversations/*', route => route.abort(), { times: 1 }); await page.getByRole('button', { name: 'Vérifier à nouveau' }).click(); await expect(page.locator('.send-hint')).toHaveText('Envoi non vérifié');
+  await page.getByRole('button', { name: 'Vérifier à nouveau' }).click();
+  await expect(tokens(page).getByRole('listitem')).toHaveText([`Indisponible : ${names.reserves}−`, `${names.loans}−`]);
+  await expect(page.locator('#project-guidance')).toHaveText('Un projet choisi n’est plus proposé. Retirez-le avant l’envoi.'); await expect(send(page)).toBeDisabled(); await expect(field(page)).toHaveValue('Une question ?'); expect(posts).toHaveLength(1);
+  await page.reload(); await expect(page.locator('#project-guidance')).not.toBeEmpty(); await expect(send(page)).toBeDisabled(); await expect(tokens(page).getByRole('listitem')).toHaveCount(2); // Not forgotten by a reload either.
+  await tokens(page).getByRole('button', { name: `Retirer ${names.reserves}` }).click(); await expect(page.locator('#project-guidance')).toBeEmpty();
+  await send(page).click(); await expect(page.locator('.answer-turn')).toHaveCount(1); expect(posts.map(p => p.selection.resourceIds)).toEqual([[ids[names.loans], ids[names.reserves]].sort(), [ids[names.loans]]]);
+  await fixtureDb(local, 'replace-renamed-projects'); await page.reload(); await expect(tokens(page).getByRole('listitem')).toHaveText([`${names.loans.replace('Fiction', 'Renommé')}−`]); await expect(past(page, 0).getByRole('listitem')).toHaveText([names.loans]);
+});
+test('a list being read while the catalog changes gives way to the new one', async ({ local, page }) => {
+  await start(local, true, 'projects'); await page.setViewportSize({ width: 1600, height: 800 }); await enter(page);
+  let release!: () => void, held = 0; const hold = new Promise<void>(r => { release = r; });
+  await page.route('**/assets/resources-catalog.*', async route => { if (held++) await route.continue(); else { const response = await route.fetch(); await hold; await route.fulfill({ response }); } });
+  await open(page).click(); await expect(library(page)).toContainText('Chargement des projets'); await expect.poll(() => held).toBe(1);
+  await fixtureDb(local, 'replace-renamed-projects'); await field(page).fill('Une question ?'); await send(page).click(); await page.getByRole('button', { name: 'Vérifier à nouveau' }).click(); await expect(send(page)).toBeEnabled();
+  release(); await expect(library(page).getByRole('heading', { level: 3 }).first()).toContainText('Renommé');
+});
+test('a reload keeps the projects’ order and position; a new visit, a lost access or unreadable storage keeps none', async ({ local, page }) => {
+  await start(local, true, 'projects'); await page.setViewportSize({ width: 360, height: 640 }); await enter(page); await open(page).click();
+  const order = [names.reserves, names.loans, names.collections]; for (const name of order) await choice(page, name).click(); await page.keyboard.press('Escape');
+  const row = tokens(page), left = () => row.evaluate(node => Math.round((node as unknown as { scrollLeft: number }).scrollLeft)); await row.evaluate(node => { (node as unknown as { scrollLeft: number }).scrollLeft = 120; });
+  await page.reload(); await expect(send(page)).toBeDisabled(); await expect(row.getByRole('listitem')).toHaveText(order.map(name => `${name}−`)); expect(await left()).toBe(120); await expect(status(page)).toContainText('Aucune question envoyée'); expect(await left()).toBe(120);
+  const kept = await page.evaluate('Object.values(sessionStorage).join()') as string; expect(kept).toContain(ids[names.loans]); expect(kept).not.toContain('jamais mis en service'); // Names only, never the list.
+  await page.route('**/api/conversations/*', route => route.fulfill({ status: 401, json: { error: 'conversation_unavailable' } })); await page.reload(); await expect(status(page)).toContainText('n’est plus accessible'); await expect(row).toHaveCount(0);
+  await page.unroute('**/api/conversations/*'); await enter(page); await expect(row).toHaveCount(0);
+  await open(page).click(); await choice(page, names.loans).click(); await page.keyboard.press('Escape'); await expect(row).toHaveCount(1); await enter(page); await expect(row).toHaveCount(0);
+  await page.addInitScript('Storage.prototype.setItem = () => { throw new Error("denied"); }'); await enter(page); await open(page).click(); await choice(page, names.loans).click(); await expect(row).toHaveCount(1); await expect(page.getByText('Ce navigateur ne permet pas de garder')).toBeVisible();
+  await page.reload(); await expect(page.locator('.composer')).toHaveCount(0); await expect(row).toHaveCount(0);
+});
+test('a question refused while the draft and the projects changed gives its text back only on request, and never the projects', async ({ local, page }) => {
+  await start(local, true, 'projects'); await enter(page); await open(page).click(); await choice(page, names.reserves).click(); await page.keyboard.press('Escape');
+  await fixtureDb(local, 'replace-renamed-projects'); let release!: () => void; const hold = new Promise<void>(r => { release = r; });
+  await page.route('**/messages', async route => { await hold; await route.continue(); }, { times: 1 });
+  await field(page).fill('Première ?'); await send(page).click(); await field(page).fill('Autre'); await tokens(page).getByRole('button').click(); await open(page).click(); await choice(page, names.loans).click(); await page.keyboard.press('Escape'); release();
+  await expect(page.locator('.rejected')).toContainText('Première ?'); await expect(page.locator('[data-turn]')).toHaveCount(0); await expect(field(page)).toHaveValue('Autre'); await expect(tokens(page).getByRole('listitem')).toHaveText([`${names.loans}−`]);
+  await page.reload(); await expect(page.locator('.rejected')).toContainText('Première ?'); await field(page).fill(''); await page.getByRole('button', { name: 'Restaurer la question' }).click();
+  await expect(field(page)).toHaveValue('Première ?'); await expect(tokens(page).getByRole('button', { name: /^Retirer/ })).toHaveCount(1); await expect(tokens(page)).toContainText('Prototype');
+});
 test('sources and projects share one place: opening one closes the other', async ({ local, page }) => {
   await start(local, 'middle', true); await page.setViewportSize({ width: 1600, height: 800 }); await enter(page);
   await field(page).fill('Un passage ?'); await send(page).click(); await page.locator('.file-token').click();

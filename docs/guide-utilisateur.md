@@ -6,7 +6,7 @@
 
 Choisissez une question suggérée pour l’envoyer, ou l’entrée libre pour écrire la vôtre sans envoi automatique. Le guide de conversation est facultatif : vous pouvez le replier et le rouvrir.
 
-Pour cibler votre question, ouvrez la bibliothèque de ressources depuis la zone de saisie. Vous pouvez sélectionner plusieurs projets : chaque ajout ou retrait est immédiat et ne change pas votre texte. La sélection reste active jusqu’à son retrait explicite.
+Pour cibler votre question, ouvrez la bibliothèque de ressources depuis la zone de saisie. Vous pouvez sélectionner plusieurs projets : chaque ajout ou retrait est immédiat et ne change pas votre texte. La sélection reste active jusqu’à son retrait explicite. Si un projet choisi n’est plus proposé, il reste affiché comme indisponible et « Envoyer » attend que vous le retiriez : la recherche n’est jamais élargie à votre place.
 
 - **Avec des ressources sélectionnées :** seuls leurs documents publics peuvent étayer la réponse.
 - **Sans sélection :** toute la base documentaire publique est disponible, jamais le Web.

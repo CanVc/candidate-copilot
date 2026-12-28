@@ -87,3 +87,7 @@
 - source_spec: `docs/_bmad-output/implementation-artifacts/spec-3-6-preserve-original-selected-scope-during-recovery-and-technical-retry.md`
   summary: A retry pressed at the very moment of a harmless republication is refused as if its documents were gone (low).
   evidence: By reading. The atomic guard fails between the catalog read and the admission and answers `scope_unavailable`. Nothing is counted or lost, and pressing again works.
+
+- source_spec: `docs/_bmad-output/implementation-artifacts/spec-3-7-reconcile-active-selection-with-catalog-changes-and-same-tab-reload.md`
+  summary: After a refusal for a withdrawn project, if the list of projects cannot be read either, the page no longer says that a project is the cause (low).
+  evidence: By reading. The text and the projects are kept, sending again gives the same refusal with its reason, and « + Ressources » reports the unreadable list.

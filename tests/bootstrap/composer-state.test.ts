@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { canVerify, claim, claimRecovery, claimRetry, completedTurns, editDraft, emptyComposer, mergeRead, observationEnded, resolveRejected, retryBlock, settle, type Attempt, type ComposerState, type DirectAttempt, type ReceivedTurn, type TranscriptRow, questionProjects, removeProject, toggleProject } from '../../frontend/src/composer-state';
+import { canVerify, claim, claimRecovery, claimRetry, completedTurns, editDraft, emptyComposer, mergeRead, observationEnded, resolveRejected, retryBlock, settle, type Attempt, type ComposerState, type DirectAttempt, type ReceivedTurn, type TranscriptRow, questionProjects, removeProject, selectionProblem, toggleProject, withCatalog } from '../../frontend/src/composer-state';
 import { DEFAULT_ADMISSION_LIMITS, type SubmittedScope } from '../../src/shared/conversation-admission';
 import { completeResult, controlledFailure, validateConversationResult } from '../../src/shared/conversation-result';
 const ready = (text: string): ComposerState => ({ ...emptyComposer(text), authority: { kind: 'ready' } });
@@ -36,6 +36,17 @@ it('changes one project at a time, for the next question only, without touching 
   const cleared = { ...sent, ...removeProject(removeProject(sent, 'a'), 'b'), pending: sent.pending };
   expect(cleared.pending).toBe(sent.pending); expect(cleared.pending!.body.selection.resourceIds).toEqual(['a', 'b']);
   const next = send({ ...editDraft(cleared, 'Suite'), pending: null }); expect(next.pending!.body.selection.resourceIds).toEqual([]);
+});
+it('a new catalog renames chosen projects and blocks missing ones, without dropping, replacing or widening anything', () => {
+  const listed = (...entries: Array<[string, string]>) => ({ catalogHash: 'c'.repeat(64), projects: entries.map(([resourceId, name]) => ({ resourceId, name, description: 'x' })) });
+  const chosen = projects.reduce(toggleProject, ready('Question')), sent = send(chosen);
+  const renamed = withCatalog(sent, listed(['a', 'Nouveau A'], ['b', 'Projet b'], ['c', 'Projet c']));
+  expect(renamed.selected).toEqual([{ resourceId: 'b', name: 'Projet b' }, { resourceId: 'a', name: 'Nouveau A' }]); expect(renamed.pending).toBe(sent.pending); expect(selectionProblem(renamed)).toBeNull();
+  const missing = withCatalog(chosen, listed(['b', 'Projet b']));
+  expect(missing.selected).toEqual(projects); expect(missing).toMatchObject({ text: 'Question', revision: chosen.revision }); expect(selectionProblem(missing)).toContain('Un projet choisi'); expect(send(missing)).toBe(missing);
+  expect(selectionProblem(withCatalog(chosen, listed()))).toContain('2 projets');
+  expect(send(removeProject(missing, 'a')).pending!.body.selection.resourceIds).toEqual(['b']);
+  expect(send(withCatalog(chosen, null)).pending).not.toBeNull(); // Unread list: the server decides.
 });
 it('shows a question with its captured projects, then only with its recorded ones', () => {
   const sent = send(projects.reduce(toggleProject, ready('Question'))), attempt = sent.pending!;

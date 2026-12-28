@@ -97,7 +97,17 @@ export function inputProblem({ text, refusedLength }: Pick<ComposerState, 'text'
   if (!validUnicode(text)) return 'Remplacez les caractères non valides avant l’envoi.';
   return required && !text.trim() ? 'Saisissez une question avant l’envoi.' : null;
 }
-export const canSend = (state: ComposerState) => state.authority.kind === 'ready' && !state.pending && !inputProblem(state);
+// A newly read catalog renames the projects chosen for the next questions. It never
+// removes, replaces or adds one, and never touches a sent question.
+export const withCatalog = (state: ComposerState, catalog: ProjectCatalog | null): ComposerState => ({ ...state, catalog,
+  selected: state.selected.map(project => ({ resourceId: project.resourceId, name: catalog?.projects.find(p => p.resourceId === project.resourceId)?.name ?? project.name })) });
+// Known only from a read catalog; without one, the server alone decides.
+export const isUnavailable = ({ catalog }: Pick<ComposerState, 'catalog'>, resourceId: string) => !!catalog && !catalog.projects.some(project => project.resourceId === resourceId);
+export function selectionProblem(state: Pick<ComposerState, 'catalog' | 'selected'>) {
+  const missing = state.selected.filter(project => isUnavailable(state, project.resourceId)).length;
+  return !missing ? null : missing === 1 ? 'Un projet choisi n’est plus proposé. Retirez-le avant l’envoi.' : `${missing} projets choisis ne sont plus proposés. Retirez-les avant l’envoi.`;
+}
+export const canSend = (state: ComposerState) => state.authority.kind === 'ready' && !state.pending && !inputProblem(state) && !selectionProblem(state);
 export const waiting = (state: Pick<ComposerState, 'pending' | 'phase'>) => !!state.pending && state.phase !== 'unknown';
 // Every block that can lift offers « Vérifier à nouveau » (a read, never a send).
 // Only a reached question limit and a lost access are final. A pending question is

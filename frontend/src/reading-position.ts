@@ -3,7 +3,7 @@ import type { ReadingView } from './reading-view';
 // The page names its parts with data-turn, data-block, data-control and data-file.
 const all = (root: ParentNode, selector: string) => Array.from(root.querySelectorAll<HTMLElement>(selector));
 const turnOf = (node: Element) => node.closest<HTMLElement>('[data-turn]')?.dataset.turn ?? null;
-export function captureView(pane: HTMLElement, field: HTMLTextAreaElement): ReadingView {
+export function captureView(pane: HTMLElement, field: HTMLTextAreaElement, row: HTMLElement | null): ReadingView {
   const start = pane.getBoundingClientRect().top;
   // The first passage or question still visible at the top of the reading pane.
   const node = all(pane, '[data-turn], [data-block]').find(part => {
@@ -17,6 +17,7 @@ export function captureView(pane: HTMLElement, field: HTMLTextAreaElement): Read
     top: Math.max(0, pane.scrollTop), // Negative while an elastic scroll bounces.
     anchor: node && turn ? { turn, block: node.dataset.block ?? null, offset: node.getBoundingClientRect().top - start } : null,
     caret: { start: field.selectionStart, end: field.selectionEnd, top: Math.max(0, field.scrollTop) },
+    projects: Math.max(0, row?.scrollLeft ?? 0),
     focus: control ? { control: control.dataset.control!, turn: turnOf(control) } : null,
     sources: dialog && owner ? { turn: owner, block: dialog.dataset.sources!, file: dialog.querySelector<HTMLElement>('[data-selected]')?.dataset.file ?? null,
       expanded: all(dialog, '[data-file][data-expanded]').map(row => row.dataset.file!), top: dialog.querySelector('.viewer-files')?.scrollTop ?? 0 } : null,

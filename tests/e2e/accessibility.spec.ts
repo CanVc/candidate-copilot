@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from './local-fixture';
-import { free, start, status, url } from './portfolio-entry-local';
+import { fixtureDb, free, start, status, url } from './portfolio-entry-local';
 
 // Measures what is actually rendered: colours, sizes, names and overflow. It is
 // evidence for the owner's review, not an accessibility certification.
@@ -73,6 +73,7 @@ for (const { name, width, height, text } of sizes) {
     for (const choice of await library.getByRole('button', { name: /^Choisir/ }).all()) await choice.click(); await audit(page, 'all projects chosen');
     await page.keyboard.press('Escape'); await field(page).fill('Une question ?'); await expect(page.locator('.token-row li')).toHaveCount(3); await audit(page, 'tokens');
     await send(page).click(); await expect(page.locator('.saved-answer .question-projects li')).toHaveCount(3); await audit(page, 'projects of a sent question');
+    await fixtureDb(local, 'replace-fewer-projects'); await page.reload(); await expect(page.locator('.token-row [data-unavailable]')).toHaveCount(1); await audit(page, 'unavailable project');
   });
   test(`${name}: failure, retry, unknown result, limit and lost access are readable, named, reachable and never overflow`, async ({ local, page }) => {
     await start(local, 'retry'); await size(page); await page.goto(url); await free(page).click();

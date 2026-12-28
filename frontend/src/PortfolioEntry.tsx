@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { CREATION_UNCERTAINTY_NOTICE, type CreatedConversation } from '../../src/shared/conversation';
 import { countQuestionCharacters, DEFAULT_ADMISSION_LIMITS, type CatalogIdentity } from '../../src/shared/conversation-admission';
-import { canSend, canVerify, capturedQuestion, claim, claimRecovery, claimRetry, clearAccess, editDraft, emptyComposer, inputProblem, isRetry, mergeRead, observationEnded, questionProjects,
-  removeProject, resolveRejected, restoredComposer, toggleProject, resumedComposer, retryBlock, settle, waiting, type Attempt, type Authority, type ComposerState, type ReceivedTurn, type Refused, type Rejection, type TranscriptRow } from './composer-state';
+import { canSend, canVerify, capturedQuestion, claim, claimRecovery, claimRetry, clearAccess, editDraft, emptyComposer, inputProblem, isRetry, mergeRead, isUnavailable, observationEnded, questionProjects,
+  removeProject, resolveRejected, restoredComposer, selectionProblem, toggleProject, withCatalog, resumedComposer, retryBlock, settle, waiting, type Attempt, type Authority, type ComposerState, type ReceivedTurn, type Refused, type Rejection, type TranscriptRow } from './composer-state';
 import { createEntry, currentCatalog, endOpening, observationIntervalMs, observationWindowMs, readConversation, readProjects, receiveOpening, submitAttempt } from './entry-transport';
 
 import { arrive, clearCapsule, disownCapsule, markDeparture, saveCapsule, stillCurrent } from './session-capsule';
@@ -144,10 +144,10 @@ export default function PortfolioEntry() {
   const recoveryFocus = useRef<{ requestId: string; anchor: HTMLElement } | null>(null);
   function currentView(): ReadingView | null {
     if (!pane.current || !field.current) return awaited.current;
-    const view = captureView(pane.current, field.current);
-    return awaited.current ? { ...awaited.current, guide: view.guide, caret: view.caret } : view;
+    const view = captureView(pane.current, field.current, tokenRow.current);
+    return awaited.current ? { ...awaited.current, guide: view.guide, caret: view.caret, projects: view.projects } : view;
   }
-  useLayoutEffect(() => { if (awaited.current && field.current) restoreCaret(field.current, awaited.current); }, []);
+  useLayoutEffect(() => { if (awaited.current && field.current) restoreCaret(field.current, awaited.current); if (awaited.current && tokenRow.current) tokenRow.current.scrollLeft = awaited.current.projects; }, []);
   useLayoutEffect(() => {
     const view = awaited.current;
     if (!view || state.unread || !pane.current) return;
@@ -256,8 +256,8 @@ export default function PortfolioEntry() {
       if (catalog && 'kind' in catalog && next.authority.kind === 'ready') next = { ...next, authority: catalog };
       if (refused && next.pending === refused.attempt && refusalCard.current?.contains(document.activeElement)) field.current?.focus({ preventScroll: true });
       update(next);
-      // A renewed identity renews the projects in use, without delaying the conversation.
-      if (catalog && owner.scope && (next.selected.length || next.catalog)) void loadProjects(owner, signal, owner.scope);
+      // The projects in use follow the current identity, also when an earlier read stopped halfway. The conversation never waits for them.
+      if (owner.scope && (next.selected.length || next.catalog)) void loadProjects(owner, signal, owner.scope);
     })().finally(() => { if (reading.current?.run === run) reading.current = null; });
     reading.current = { access: owner.access, run };
     // Whatever made the request in progress, it is observed until it settles.
@@ -277,7 +277,7 @@ export default function PortfolioEntry() {
   }
   // Never an older list in place of one that cannot be read.
   function showProjects(catalog: ComposerState['catalog']) {
-    update({ ...current.current, catalog });
+    update(withCatalog(current.current, catalog));
     if (!catalog) setLibrary(shown => shown && 'failed');
   }
   async function openLibrary() {
@@ -411,6 +411,7 @@ export default function PortfolioEntry() {
   // The opening check (first catalog and conversation read) keeps the draft read-only, as before any session.
   const opening = state.authority.kind === 'checking' && !session.current?.scope && !state.rows.length && !state.pending && !state.unread;
   const problem = session.current && !opening ? inputProblem(state, state.authority.kind === 'ready' && !state.pending) : null;
+  const projectProblem = selectionProblem(state);
   const sendHint = state.pending ? (waiting(state) ? 'En attente •••' : 'Résultat inconnu') :
     state.authority.kind === 'ready' ? null : {
       checking: 'Vérification en cours', limit: 'Limite atteinte', scope: 'Documents indisponibles', stale: 'Catalogue modifié', projects: 'Projet indisponible',
@@ -497,12 +498,13 @@ export default function PortfolioEntry() {
         <label htmlFor="question">{!items.length ? 'Votre première question' : 'Votre prochaine question'}</label>
         {latest && <button type="button" className="read-latest" data-control="read-latest" onClick={() => document.getElementById(`answer-${latest.requestId}`)?.focus()}>Lire le dernier résultat</button>}
         {state.selected.length > 0 && <ul ref={tokenRow} className="token-row" aria-label="Projets choisis pour la prochaine question">
-          {state.selected.map(({ resourceId, name }) => <li key={resourceId}><span>{name}</span>
+          {state.selected.map(({ resourceId, name }) => <li key={resourceId} data-unavailable={isUnavailable(state, resourceId) || undefined}><span>{isUnavailable(state, resourceId) && 'Indisponible : '}{name}</span>
             <button type="button" data-control={`remove-project:${resourceId}`} aria-label={`Retirer ${name}`} onClick={event => remove(resourceId, event.currentTarget)}><span aria-hidden="true">−</span></button></li>)}
         </ul>}
         <textarea ref={field} id="question" data-control="question" value={state.text} required readOnly={!session.current || opening}
-          aria-invalid={!!state.text && !!problem} aria-describedby={problem ? "count input-guidance" : "count"} rows={3}
+          aria-invalid={!!state.text && !!problem} aria-describedby={['count', problem && 'input-guidance', projectProblem && 'project-guidance'].filter(Boolean).join(' ')} rows={3}
           onChange={event => update(editDraft(current.current, event.currentTarget.value))} />
+        <p id="project-guidance" aria-live="polite">{projectProblem}</p>
         {problem && <p id="input-guidance">{problem}</p>}
         <div><button ref={libraryButton} type="button" className="resources" data-control="resources" disabled={!session.current} aria-haspopup="dialog" aria-expanded={library !== null}
             aria-controls={library ? libraryId : undefined} onClick={() => void openLibrary()}>+ Ressources</button>

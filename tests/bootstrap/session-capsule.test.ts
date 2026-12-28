@@ -14,7 +14,7 @@ const capsule = (over: Partial<Capsule> = {}): Capsule => ({ access, pending: nu
 const selected = [{ resourceId: 'b', name: 'Projet B' }, { resourceId: 'a', name: 'Projet A' }];
 const focused: DirectAttempt = { ...direct, body: { ...direct.body, selection: { ...identity, resourceIds: ['a', 'b'] } }, projects: [selected[1]!, selected[0]!] };
 const view: ReadingView = { guide: false, top: 12.5, anchor: { turn: id, block: 'b1', offset: -40.25 }, caret: { start: 1, end: 2, top: 0 }, focus: { control: 'retry', turn: id },
-  sources: { turn: id, block: 'b1', file: '["doc"]', expanded: ['["doc"]'], top: 3 } };
+  sources: { turn: id, block: 'b1', file: '["doc"]', expanded: ['["doc"]'], top: 3 }, projects: 42.5 };
 const row = (over: Partial<TranscriptRow> = {}) => ({ requestId: id, messageId: 'm1', question: direct.body.question, createdAt: '2026-12-28T10:00:00.000Z', submittedScope: scope, status: 'in_progress', ...over }) as TranscriptRow;
 
 it.each([['empty', capsule({ text: '' })], ['direct', capsule({ pending: direct })], ['retry', capsule({ pending: retry })],
@@ -39,7 +39,7 @@ it('rejects a whole capsule on any malformed, foreign or other-version part', ()
 });
 it('an unreadable view is forgotten without losing the conversation', () => {
   const base = JSON.parse(encodeCapsule(capsule({ pending: direct, view }))) as Record<string, unknown>;
-  for (const broken of [undefined, {}, { ...view, excerpt: 'x' }, { ...view, top: -1 }, { ...view, sources: { ...view.sources, text: 'x' } }, { ...view, caret: null }]) {
+  for (const broken of [undefined, {}, { ...view, excerpt: 'x' }, { ...view, top: -1 }, { ...view, projects: -1 }, { ...view, projects: ['a'] }, { ...view, sources: { ...view.sources, text: 'x' } }, { ...view, caret: null }]) {
     expect(decodeCapsule(JSON.stringify({ ...base, view: broken ?? 0 }))).toEqual(capsule({ pending: direct }));
   }
 });

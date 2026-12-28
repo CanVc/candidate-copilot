@@ -34,7 +34,8 @@ summary { cursor: pointer; font-weight: 600; }
 .composer { max-height: 58dvh; overflow-y: auto; background: var(--white); border: 1px solid var(--composer-border); border-radius: 1rem; padding: .8rem; }
 .composer textarea { display: block; width: 100%; margin-block: .4rem; resize: none; field-sizing: content; min-height: 1.8em; max-height: 18dvh; overflow-y: auto; color: var(--ink); background: var(--white); border: 1px solid var(--composer-border); }
 .composer .read-latest { font-size: .85rem; margin-inline-start: .5rem; padding: .1rem .4rem; min-height: 24px; }
-#input-guidance { font-size: .9rem; margin: .15rem 0; }
+#input-guidance, #project-guidance { font-size: .9rem; margin: .15rem 0; }
+#project-guidance:empty { margin: 0; }
 .send-hint { display: block; color: var(--ink); }
 .composer:focus-within { border-color: var(--focus-border); }
 .composer div { display: grid; grid-template-columns: auto minmax(0, 1fr) fit-content(45%); align-items: center; gap: .4rem .6rem; }
@@ -51,6 +52,7 @@ summary { cursor: pointer; font-weight: 600; }
 .token-row { display: flex; gap: .4rem; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; margin: .4rem 0 0; padding: 4px 4px .4rem; list-style: none; }
 .token-row li { flex: none; max-width: 82%; display: inline-flex; align-items: center; white-space: nowrap; background: var(--assistant-surface); color: var(--green); border: 1px solid var(--resource-border); border-radius: 2rem; font-size: .9rem; }
 .token-row li > span { padding-inline-start: .75rem; overflow: hidden; text-overflow: ellipsis; } /* A long name leaves its neighbour in sight. */
+.token-row li[data-unavailable] { background: var(--warm-white); color: var(--ink); border-style: dashed; border-color: var(--ink); }
 .composer .token-row button { flex: none; background: transparent; color: var(--green); border-radius: 2rem; min-width: 2.25rem; min-height: 2.25rem; padding: 0; }
 .composer .token-row button:hover { background: var(--mint); }
 /* A sent question's projects wrap: all of them stay in view. Their visible label tells them from cited files. */
@@ -69,7 +71,7 @@ summary { cursor: pointer; font-weight: 600; }
   .composer { max-height: 63dvh; padding: .45rem .65rem; }
   .composer textarea { max-height: 13dvh; margin-block: .2rem; }
   .composer button { padding: .35rem .5rem; line-height: 1.25; }
-  #input-guidance { line-height: 1.25; }
+  #input-guidance, #project-guidance { line-height: 1.25; }
 }
 /* Narrow and low, as with a phone keyboard open: no spare row, the projects share the label's. */
 @media (max-width: 40rem) and (max-height: 30rem) {
