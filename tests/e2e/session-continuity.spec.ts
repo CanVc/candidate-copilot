@@ -113,6 +113,7 @@ for (const mode of ['blocked', 'full'] as const) test(`${mode} storage: the conv
     else Object.getPrototypeOf(sessionStorage).setItem = () => { throw new Error('quota'); };
   }, mode);
   await openWithAnswer(page); await expect(page.getByText(/ne permet pas de garder cette conversation/)).toBeVisible();
+  await expect(page.locator('.conversation-id')).toBeVisible(); await expect(page.getByText(/Cet onglet garde/)).toHaveCount(0);
   await page.reload(); await expect(page.getByText(/ne reprend pas un accès/)).toBeVisible(); await expect(page.locator('.answer-turn')).toHaveCount(0);
   await counts(local, 1, 1);
   await page.getByRole('button', { name: /nouvelle conversation vide/ }).click(); await expect(field(page)).toHaveValue(''); await expect(field(page)).toBeEditable(); await counts(local, 2, 1);
@@ -126,7 +127,7 @@ test('a corrupt capsule restores nothing; losing access forgets everything kept'
   await page.reload(); await expect(page.getByText(/ne reprend pas un accès/)).toBeVisible(); expect(await stored(page)).toEqual({});
   await page.getByRole('button', { name: /nouvelle conversation vide/ }).click(); await expect(field(page)).toHaveValue(''); await field(page).fill('Autre brouillon');
   await page.route('**/api/conversations/*', route => route.fulfill({ status: 401, json: { error: 'conversation_unavailable' } }));
-  await page.reload(); await expect(status(page)).toContainText('n’est pas accessible'); await expect(field(page)).toHaveValue(''); expect(await stored(page)).toEqual({});
+  await page.reload(); await expect(status(page)).toContainText('n’est plus accessible'); await expect(field(page)).toHaveValue(''); expect(await stored(page)).toEqual({});
   await page.getByRole('link', { name: /Retour à l’entrée/ }).click(); await expect(free(page)).toBeVisible(); await counts(local, 2, 1);
 });
 

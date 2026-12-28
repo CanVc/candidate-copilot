@@ -107,8 +107,10 @@ export function AnswerTurn({ question, result, headingId, viewerAllowed = true, 
     const { trigger } = selected;
     // If a resize swapped the trigger presentation, use its visible passage-local equivalent.
     const focus = trigger.getClientRects().length ? trigger : Array.from(trigger.parentElement!.querySelectorAll('button')).find(b => b.getClientRects().length);
+    // Escape pressed while writing closes the side panel without leaving the draft.
+    const writing = document.activeElement instanceof HTMLTextAreaElement;
     dialog.close();
-    setSelected(null); focus?.focus({ preventScroll: true });
+    setSelected(null); if (!writing) focus?.focus({ preventScroll: true });
   }
   const passages = useMemo(() => {
     const byId = savedIndex(result.sourceExcerpts);

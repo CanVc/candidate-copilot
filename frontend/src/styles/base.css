@@ -5,6 +5,7 @@ h1, h2 { font-family: var(--font-editorial); font-weight: 500; line-height: 1.15
 h1 { font-size: clamp(2rem, 5vw, 3rem); margin: .3em 0; }
 h2 { margin: 0 0 .6em; }
 a, summary { color: var(--green); }
+a { display: inline-block; padding-block: .3rem; }
 button, textarea { font: inherit; }
 button { background: var(--green); color: var(--white); border: 1px solid transparent; border-radius: .6rem; cursor: pointer; padding: .7rem 1rem; }
 button:not(:disabled):hover { background: var(--green-dark); }
@@ -32,7 +33,7 @@ summary { cursor: pointer; font-weight: 600; }
 
 .composer { max-height: 58dvh; overflow-y: auto; background: var(--white); border: 1px solid var(--composer-border); border-radius: 1rem; padding: .8rem; }
 .composer textarea { display: block; width: 100%; margin-block: .4rem; resize: none; field-sizing: content; min-height: 1.8em; max-height: 18dvh; overflow-y: auto; color: var(--ink); background: var(--white); border: 1px solid var(--composer-border); }
-.composer .read-latest { font-size: .85rem; margin-inline-start: .5rem; padding: .1rem .4rem; }
+.composer .read-latest { font-size: .85rem; margin-inline-start: .5rem; padding: .1rem .4rem; min-height: 24px; }
 #input-guidance { font-size: .9rem; margin: .15rem 0; }
 .send-hint { display: block; color: var(--ink); }
 .composer:focus-within { border-color: var(--focus-border); }

@@ -24,10 +24,10 @@ test('real Chromium honestly reports uninitialized and stopped Worker through th
   await expect(page.locator('form, input, textarea')).toHaveCount(0);
 
   await local.stop(worker);
-  const start = Date.now();
+  const start = performance.now();
   await page.reload();
   await expect(page.getByRole('status')).toHaveText('Worker indisponible. Rechargez la page pour réessayer.');
-  expect(Date.now() - start).toBeLessThan(5_000);
+  expect(performance.now() - start).toBeLessThan(5_000);
   expect(errors).toEqual([]);
 
   // A reload is a new attempt, not a latched failure.
@@ -78,9 +78,10 @@ test('browser bounds stalled/malformed health and cleans up StrictMode requests'
   await page.route('**/api/health', () => { /* deliberately stall; browser must abort */ });
   await page.reload();
   await expect(page.getByRole('status')).toHaveText('Vérification du Worker…');
-  const start = Date.now();
-  await expect(page.getByRole('status')).toContainText('Worker indisponible.');
-  expect(Date.now() - start).toBeLessThan(5_000);
+  const start = performance.now();
+  // Monotonic clock: a WSL host's wall clock was seen jumping by 0.7 s. Fine polling: the default slows to once a second.
+  await expect.poll(() => page.getByRole('status').textContent(), { intervals: [50], timeout: 10_000 }).toContain('Worker indisponible.');
+  expect(performance.now() - start).toBeLessThan(5_000);
   await page.goto('about:blank');
   expect(errors).toEqual([]);
 });

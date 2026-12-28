@@ -31,4 +31,4 @@ Round 1 (separate session): one blocking finding, reproduced and fixed by rule 4
 
 ## Verification
 
-On 2026-12-28, on the committed candidate: typecheck and build passed, 45 workstation checks, Vitest 1219 passed. Full Playwright suite: 163 of 164 passed; the remaining one, a 5 s duration bound of the diagnostic page, exceeded it while the build and unit tests ran at the same time, and passed 3 of 3 alone. Simulated processing only.
+On 2026-12-28, on the committed candidate: typecheck and build passed, 45 workstation checks, Vitest 1219 passed. Full Playwright suite: 163 of 164 passed; the remaining one, a 5 s duration bound of the diagnostic page, exceeded it, then passed 3 of 3 alone. Corrected during 2.22: the cause was not the load but the test's own measure. Inside the page the deadline fired after 4.5 s in 15 runs of 15, while the workstation's wall clock, used by the test, jumped by 0.7 s, on top of a coarse polling. The test now uses a monotonic clock and a finer polling, with the same 5 s bound. Simulated processing only.

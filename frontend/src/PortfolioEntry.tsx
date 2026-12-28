@@ -25,7 +25,7 @@ const notices = {
   stale: 'Le catalogue a changé. « Vérifier à nouveau » charge le catalogue actuel, sans rien envoyer.',
   scope: 'Les documents publics ne sont pas disponibles dans ce périmètre. Aucun autre périmètre ne sera utilisé.',
   processor: 'Le traitement local n’est pas disponible. Aucun modèle ne prend le relais.',
-  access: 'Cette conversation n’est pas accessible.',
+  access: 'Cette conversation n’est plus accessible. Vous pouvez en démarrer une nouvelle.',
   identityUnavailable: 'Impossible de créer l’identifiant de la question. Aucun envoi ; le brouillon est conservé.',
   unverified: 'Impossible de vérifier que cette conversation peut recevoir une nouvelle question. Le prochain envoi est bloqué.',
   restoring: 'Reprise de cette conversation après le rechargement…',
@@ -401,6 +401,7 @@ export default function PortfolioEntry() {
           <p>Vous pouvez préciser votre contexte ou interroger directement les documents fictifs. Ne partagez pas de mots de passe, de clés API, de journaux confidentiels ni de données personnelles sensibles. Le traitement, lorsqu’il est disponible, est simulé ici, sans fournisseur externe.</p>
         </details>
         <TrustNotice />
+        {session.current && <p className="meta">Identifiant de cette conversation : <span className="conversation-id">{session.current.access.conversationId}</span>.{continuity && ' Cet onglet garde votre brouillon, une question non confirmée et l’accès à la conversation pour un rechargement ; une nouvelle visite repart à neuf.'}</p>}
         {items.map(({ question, requestId, row }) => {
           const mine = pending?.body.requestId === requestId, result = row?.status === 'completed' ? row.result : undefined;
           const obtainable = mine ? state.phase === 'unknown' && !state.unread : !pending && row?.status === 'interrupted';

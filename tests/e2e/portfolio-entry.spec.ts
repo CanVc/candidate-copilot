@@ -536,7 +536,7 @@ for (const denial of ['message', 'admission'] as const) test(`confirmed access l
     if (denial === 'message') await page.getByRole('dialog').getByRole('button', { name: 'Fermer' }).focus();
     else await expect(field).toBeFocused();
   } finally { release(); }
-  await expect(status(page)).toContainText('n’est pas accessible');
+  await expect(status(page)).toContainText('n’est plus accessible');
   await expect(denial === 'message' ? page.getByRole('link', { name: /Retour à l’entrée/ }) : field).toBeFocused();
   if (denial === 'message') await expect(status(page)).toContainText('Résultat inconnu');
   await expect(page.locator('.answer-turn, .rejected, .pending-turn, dialog, .read-latest')).toHaveCount(0);

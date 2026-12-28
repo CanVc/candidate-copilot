@@ -194,7 +194,8 @@ development_status:
   2-20-preserve-same-tab-continuity-without-cross-visit-identity: done
   # Technically complete under BC's delegation of 2026-12-28 (two review rounds, separate session). AC3 applied with the single ↻ of 2.19: BC to confirm.
   2-21-restore-reading-state-and-observe-reloaded-work-without-resu: done
-  2-22-complete-global-conversation-copy-and-accessibility-evidence: backlog
+  # Technically complete under BC's delegation of 2026-12-28 (two review rounds, separate session). Real device, screen reader and approval of the texts remain BC's.
+  2-22-complete-global-conversation-copy-and-accessibility-evidence: done
   epic-2-retrospective: optional
 
   epic-3: backlog
