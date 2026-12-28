@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { admitConversationQuestion } from '../../src/application/conversation-admission.ts';
 import { CONVERSATION_RETENTION_MS, hashSessionToken, readConversation } from '../../src/application/conversations.ts';
-import { AdmissionRejected, admissionLimits, countQuestionCharacters, normalizeSubmission, sameIdentity, type AdmissionState } from '../../src/shared/conversation-admission.ts';
+import { AdmissionRejected, admissionLimits, countQuestionCharacters, normalizeSubmission, sameIdentity, validateSubmittedScope, type AdmissionState } from '../../src/shared/conversation-admission.ts';
 import { controlledFailure } from '../../src/shared/conversation-result.ts';
 import { ConversationUnavailable } from '../../src/shared/conversation.ts';
 import type { AtomicAdmission, ConversationStore } from '../../src/ports/ConversationStore.ts';
@@ -40,8 +40,7 @@ async function fixture() {
             contextAnchorMessageId: origin.contextAnchorMessageId, submittedScope: origin.submittedScope, submissionIdentity: command.identity };
         } else {
           message = { messageId: command.messageId, requestId: command.requestId, question: command.identity.question, createdAt: clock.now().toISOString(),
-            contextAnchorMessageId: command.messageId, submissionIdentity: command.identity, submittedScope: { version: 1, mode: 'global_public', resources: [],
-              catalogRevision: command.publication.catalogRevision, catalogHash: command.publication.catalogHash, eligibleDocumentIds: command.publication.catalog.documents.map((d) => d.documentId) } };
+            contextAnchorMessageId: command.messageId, submissionIdentity: command.identity, submittedScope: command.scope! };
         }
         state.messages.push(message);
       }
@@ -204,6 +203,35 @@ describe('conversation-admission portable service', () => {
     expect(g.state.lease?.until).toBe(g.clock.now().getTime() + 7); g.advance(7);
     await expect(g.submit(request('y'), 'submit', { maxMessages: 1 })).rejects.toMatchObject({ code: 'turn_limit_reached' });
     for (const n of [0, -1, NaN, Infinity, 1.5]) expect(() => admissionLimits({ maxMessages: n })).toThrow();
+  });
+  it('freezes the exact maps of the chosen projects and refuses the whole question for one unknown project', async () => {
+    const f = await fixture();
+    const published = (resources: PublicPublication['catalog']['resources']): PublicPublication => ({ ...publication, catalog: { ...publication.catalog, resources } });
+    const a = { resourceId: 'a', name: 'Projet A', description: 'Test', documentIds: ['d-a', 'zero-chunk'] }, b = { resourceId: 'B', name: 'Projet B', description: 'Test', documentIds: ['d-a'] };
+    f.catalog.readSnapshot.mockResolvedValue(published([b, a]));
+    const chosen = (resourceIds: string[], requestId = 'request-1') => ({ ...request(requestId), selection: { ...request().selection, resourceIds } });
+    for (const wrong of [['a', 'x'], ['A'], ['d-a'], ['__proto__']]) await expect(f.submit(chosen(wrong))).rejects.toMatchObject({ code: 'invalid_scope' });
+    expect(f.store.admit).not.toHaveBeenCalled();
+    const { message } = await f.submit(chosen(['a', 'B', 'a']));
+    expect(message.submittedScope).toEqual({ version: 1, mode: 'selected_resources', catalogRevision: revision, catalogHash: hash,
+      resources: [{ resourceId: 'B', name: 'Projet B', documentIds: ['d-a'] }, { resourceId: 'a', name: 'Projet A', documentIds: ['d-a', 'zero-chunk'] }], eligibleDocumentIds: ['d-a', 'zero-chunk'] });
+    validateSubmittedScope(message.submittedScope);
+    await expect(f.submit(chosen(['a']))).rejects.toMatchObject({ code: 'request_conflict' });
+    f.advance();
+    // Renamed project: the frozen scope is reused. Missing project or edge: nothing is processed.
+    f.catalog.readSnapshot.mockResolvedValue(published([b, { ...a, name: 'Renommé' }]));
+    expect((await f.submit(chosen(['a', 'B']), 'recover')).message.submittedScope).toEqual(message.submittedScope); f.advance();
+    for (const left of [[a], [b, { ...a, documentIds: ['zero-chunk'] }]]) {
+      f.catalog.readSnapshot.mockResolvedValue(published(left));
+      await expect(f.submit(chosen(['a', 'B']), 'recover')).rejects.toMatchObject({ code: 'scope_unavailable' });
+    }
+  });
+  it('accepts only canonical scopes', () => {
+    const scope = { version: 1, mode: 'selected_resources', catalogRevision: revision, catalogHash: hash, resources: [{ resourceId: 'a', name: 'A', documentIds: ['d'] }, { resourceId: 'b', name: 'B', documentIds: ['c', 'd'] }], eligibleDocumentIds: ['c', 'd'] };
+    validateSubmittedScope(scope); validateSubmittedScope({ ...scope, mode: 'global_public', resources: [] });
+    for (const wrong of [{ mode: 'global_public' }, { resources: [] }, { resources: scope.resources.toReversed() }, { eligibleDocumentIds: ['c'] }, { eligibleDocumentIds: ['c', 'd', 'e'] }, { eligibleDocumentIds: ['d', 'c'] },
+      { eligibleDocumentIds: [] }, { mode: 'other' }, { version: 2 }, { extra: 1 }, { resources: [{ ...scope.resources[0], description: 'x' }, scope.resources[1]] }, { resources: [scope.resources[0], { ...scope.resources[1], documentIds: ['d', 'c'] }] },
+      { resources: [scope.resources[0], scope.resources[0], scope.resources[1]] }, { resources: [{ ...scope.resources[0], name: ' ' }, scope.resources[1]] }]) expect(() => validateSubmittedScope({ ...scope, ...wrong })).toThrow();
   });
   it('rejects unsupported new variants and explicit recovery of unknown requests without admission', async () => {
     const f = await fixture();

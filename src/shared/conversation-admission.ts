@@ -1,4 +1,4 @@
-import { catalogAssetPath, exactObject, fullRevision, jcs, publicString, stringSet, validUnicode } from './public-catalog.ts';
+import { catalogAssetPath, exactObject, fullRevision, jcs, publicString, stringSet, validUnicode, type PublicCatalogPayload } from './public-catalog.ts';
 
 export interface AdmissionLimits { maxQuestionCharacters: number; maxMessages: number; leaseMilliseconds: number }
 export const DEFAULT_ADMISSION_LIMITS: Readonly<AdmissionLimits> = Object.freeze({ maxQuestionCharacters: 1000, maxMessages: 20, leaseMilliseconds: 40_000 });
@@ -17,13 +17,42 @@ export type SubmitTurnRequest =
 export type SubmissionIdentity =
   | { kind: 'direct'; question: string; resourceIds: string[]; catalogRevision: string; catalogHash: string }
   | { kind: 'retry'; retryOfRequestId: string };
+// name and documentIds are the project's own at admission, never refreshed later.
+export interface ScopeResource { resourceId: string; name: string; documentIds: string[] }
 export interface SubmittedScope {
   version: 1;
-  mode: 'global_public';
+  mode: 'global_public' | 'selected_resources';
   catalogRevision: string;
   catalogHash: string;
-  resources: [];
+  resources: ScopeResource[];
   eligibleDocumentIds: string[];
+}
+// The only construction of a scope: from the validated publication, once, for a new
+// direct question. One unknown project refuses the whole question, never a part.
+export function freezeScope({ catalogRevision, catalogHash, catalog }: { catalogRevision: string; catalogHash: string; catalog: PublicCatalogPayload },
+  resourceIds: readonly string[]): SubmittedScope {
+  const identity = { version: 1, catalogRevision, catalogHash } as const;
+  if (!resourceIds.length) return { ...identity, mode: 'global_public', resources: [], eligibleDocumentIds: catalog.documents.map((d) => d.documentId) };
+  const resources = stringSet([...resourceIds]).map((id) => {
+    const resource = catalog.resources.find((r) => r.resourceId === id);
+    if (!resource) throw new AdmissionRejected('invalid_scope');
+    return { resourceId: resource.resourceId, name: resource.name, documentIds: [...resource.documentIds] };
+  });
+  return { ...identity, mode: 'selected_resources', resources, eligibleDocumentIds: stringSet(resources.flatMap((r) => r.documentIds)) };
+}
+const canonicalIds = (value: unknown) => Array.isArray(value) && value.length > 0 && jcs(stringSet(value)) === jcs(value);
+export function validateSubmittedScope(value: unknown): asserts value is SubmittedScope {
+  const scope = exactObject(value, ['version', 'mode', 'catalogRevision', 'catalogHash', 'resources', 'eligibleDocumentIds']);
+  fullRevision(scope.catalogRevision); catalogAssetPath(publicString(scope.catalogHash));
+  if (scope.version !== 1 || !Array.isArray(scope.resources) || !canonicalIds(scope.eligibleDocumentIds)) throw new Error('Invalid scope');
+  if (scope.mode === 'global_public') { if (scope.resources.length) throw new Error('Invalid scope'); return; }
+  const resources = Array.from(scope.resources, (entry) => {
+    const { resourceId, name, documentIds } = exactObject(entry, ['resourceId', 'name', 'documentIds']);
+    if (!canonicalIds(documentIds)) throw new Error('Invalid scope');
+    return { resourceId: publicString(resourceId), name: publicString(name), documentIds: documentIds as string[] };
+  });
+  if (scope.mode !== 'selected_resources' || !canonicalIds(resources.map((r) => r.resourceId)) ||
+      jcs(stringSet(resources.flatMap((r) => r.documentIds))) !== jcs(scope.eligibleDocumentIds)) throw new Error('Invalid scope');
 }
 export interface AdmittedMessage {
   messageId: string;
@@ -57,8 +86,15 @@ export function assertNotClosed(state: AdmissionState, requestId: string) {
 export interface CatalogIdentity { catalogRevision: string; catalogHash: string }
 export class AdmissionRejected extends Error {
   readonly code: AdmissionErrorCode;
-  constructor(code: AdmissionErrorCode, readonly currentCatalog?: CatalogIdentity, readonly resumeAt?: string, readonly closedReason?: ClosingReason) {
+  readonly currentCatalog?: CatalogIdentity;
+  readonly resumeAt?: string;
+  readonly closedReason?: ClosingReason;
+  // Explicit fields: Node scripts also load this module with types merely stripped.
+  constructor(code: AdmissionErrorCode, currentCatalog?: CatalogIdentity, resumeAt?: string, closedReason?: ClosingReason) {
     super(code); this.name = 'AdmissionRejected'; this.code = code;
+    if (currentCatalog) this.currentCatalog = currentCatalog;
+    if (resumeAt !== undefined) this.resumeAt = resumeAt;
+    if (closedReason !== undefined) this.closedReason = closedReason;
   }
 }
 export function normalizeSubmission(value: unknown): { requestId: string; identity: SubmissionIdentity } {

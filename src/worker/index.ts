@@ -22,7 +22,7 @@ const CREATION_BODY_LIMIT_BYTES = 1024;
 // Safe development guidance, not final approved visitor-facing UX copy.
 const admissionMessages: Record<AdmissionErrorCode, string> = {
   invalid_request: 'Vérifiez le format de la demande et la longueur de la question avant de l’envoyer.',
-  invalid_scope: 'Vérifiez la sélection et le catalogue. Seul le périmètre public global est disponible ici.',
+  invalid_scope: 'Votre sélection n’est pas valide ou un projet choisi n’est pas disponible. Vérifiez-la avant d’envoyer la question.',
   invalid_retry: 'Ce réessai n’est pas disponible.',
   catalog_stale: 'Actualisez le catalogue, vérifiez votre sélection puis envoyez explicitement la question.',
   scope_unavailable: 'Les documents du périmètre initial sont indisponibles. Le périmètre ne sera pas élargi.',

@@ -66,6 +66,12 @@ rerun preservation, every-write rollback and historical evidence after publicati
 changes. No operator migration, purge or deployment was performed. See
 [Story 2.8 verification](../docs/development/application.md#owner-verification-of-story-28).
 
+`0010_selected_project_scopes.sql` lets `messages.submitted_scope` hold either the
+global scope or a nonempty list of selected projects. SQLite cannot alter a CHECK,
+so `messages` and its dependent tables are rebuilt together as in 0008; every row,
+trigger and index is preserved (verified on a populated disposable D1). Global
+questions work before it; questions restricted to projects need it.
+
 Wrangler creates/manages its ledger and SQLite metadata; there is no custom
 migration engine. Conversation and existing unrelated data/ledger preservation
 on reruns are verified against disposable actual D1 in `conversations.spec.ts`

@@ -113,6 +113,8 @@ try {
   await one.applyD1Migrations('DB');
   renameSync(join(root, 'pending-conversation-closures.sql'), join(root, 'migrations/0009_conversation_closed_requests.sql'));
   await one.applyD1Migrations('DB');
+  renameSync(join(root, 'pending-selected-scopes.sql'), join(root, 'migrations/0010_selected_project_scopes.sql'));
+  await one.applyD1Migrations('DB');
   assert.deepEqual(await prepare(upgrade, upgradeInput, 'upgrade', { path: 'prepare-existing' }), { prepared: true });
   const beforeExpiredUpgrade = await snapshot();
   assert.deepEqual(await finalize('upgrade', 40_000), { error: 'result_unavailable' });
@@ -139,7 +141,7 @@ try {
   assert.deepEqual((await read(idle, 0, true)).body.admission, { available: false, reason: 'processing_unavailable' });
   assert.deepEqual((await read(idle)).body.admission, { available: true });
   assertGuidance(await send(idle, { ...body(), question: '' }), 'invalid_request', /Vérifiez le format.*longueur/);
-  assertGuidance(await send(idle, { ...body(), selection: { ...body().selection, resourceIds: ['project'] } }), 'invalid_scope', /Vérifiez la sélection.*périmètre public global/);
+  assertGuidance(await send(idle, { ...body(), selection: { ...body().selection, resourceIds: ['project', 'absent'] } }), 'invalid_scope', /projet choisi n’est pas disponible/);
   assertGuidance(await send(idle, { requestId: 'retry', retryOfRequestId: 'missing' }), 'invalid_retry', /Ce réessai n’est pas disponible/);
   const stale = await send(idle, body('stale', 'Synthetic', B));
   assertGuidance(stale, 'catalog_stale', /Actualisez le catalogue.*envoyez explicitement/);

@@ -1,4 +1,4 @@
-import type { AdmittedMessage, SubmissionIdentity, SubmittedScope } from './conversation-admission.ts';
+import { validateSubmittedScope, type AdmittedMessage, type SubmissionIdentity, type SubmittedScope } from './conversation-admission.ts';
 import type { LineRange, RetrievedChunk } from './public-evidence.ts';
 import { exactObject, fullRevision, publicString, sourcePath, stringSet, jcs, validUnicode } from './public-catalog.ts';
 
@@ -151,11 +151,7 @@ export function validateConversationResult(value: ConversationResult): void {
   exactObject(value, ['requestId', 'messageId', 'answerId', 'status', 'language', 'submittedScope', 'blocks', 'sourceExcerpts', ...(Object.hasOwn(value, 'retryOfRequestId') ? ['retryOfRequestId'] : []), ...(value.error ? ['error'] : [])]);
   if (Object.hasOwn(value, 'retryOfRequestId') && publicString(value.retryOfRequestId) === value.requestId) throw new Error('Invalid retry provenance');
   const scope = value.submittedScope;
-  exactObject(scope, ['version', 'mode', 'catalogRevision', 'catalogHash', 'resources', 'eligibleDocumentIds']);
-  fullRevision(scope.catalogRevision);
-  if (scope.version !== 1 || scope.mode !== 'global_public' || !Array.isArray(scope.resources) || scope.resources.length ||
-      !/^[0-9a-f]{64}$/.test(scope.catalogHash) || !Array.isArray(scope.eligibleDocumentIds) || !scope.eligibleDocumentIds.length ||
-      jcs(stringSet(scope.eligibleDocumentIds)) !== jcs(scope.eligibleDocumentIds)) throw new Error('Invalid result scope');
+  validateSubmittedScope(scope);
   for (const id of [value.requestId, value.messageId, value.answerId]) publicString(id);
   if (!statuses.includes(value.status) || resultLanguage(value.language) !== value.language ||
       !Array.isArray(value.blocks) || !value.blocks.length || value.blocks.length > CANONICAL_RESULT_LIMITS.blocks ||

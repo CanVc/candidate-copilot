@@ -59,6 +59,13 @@ export class BoundedSimulationIntentPreparation implements IntentPreparation {
     const request: ClassifyTurnRequest = { question: message.question,
       documentaryScope: { mode: message.submittedScope.mode, resourceNames: [] },
       conversationContext: [], publicCatalog: [], languagePolicy: 'follow-current-question-or-explicit-request' };
+    // Names help interpretation only; the frozen documents alone restrict evidence.
+    // Names beyond the technical bounds are omitted without changing the scope.
+    for (const { name } of message.submittedScope.resources) {
+      const named = { ...request, documentaryScope: { ...request.documentaryScope, resourceNames: [...request.documentaryScope.resourceNames, name] } };
+      try { this.accept(named); } catch { break; }
+      request.documentaryScope = named.documentaryScope;
+    }
     try { this.accept(request); } catch { return { kind: 'missing_context' }; }
     const history = this.selectHistory(request, context);
     if (history === null) return { kind: 'missing_context' };
@@ -109,6 +116,7 @@ export class BoundedSimulationIntentPreparation implements IntentPreparation {
       for (const topic of doc.metadata.topics ?? []) add(topic);
     }
     for (const resource of [...publication.catalog.resources].sort((a, b) => compare(a.resourceId, b.resourceId))) {
+      if (scope.resources.length && !scope.resources.some((r) => r.resourceId === resource.resourceId)) continue;
       if (resource.documentIds.length && resource.documentIds.every((id) => eligible.has(id))) add(resource.name, [], resource.description);
     }
     return { kind: 'ready', request: validateClassifyTurnRequest(request, this.bounds) };

@@ -120,6 +120,13 @@ try {
   assert.deepEqual(await snapshot(), { ...beforeUpgrade, messages: beforeUpgrade.messages.map(row => ({ ...row, root_result_cutoff: null })),
     answers: beforeUpgrade.answers.map(row => ({ ...row, result_sequence: 0 })) });
   assert.deepEqual((await db.prepare('PRAGMA foreign_key_check').all()).results, []);
+  const beforeScopes = await snapshot(), triggers = () => db.prepare("SELECT name, tbl_name FROM sqlite_schema WHERE type IN ('trigger', 'index') AND sql IS NOT NULL ORDER BY name").all().then(r => r.results);
+  const beforeTriggers = await triggers();
+  renameSync(join(root, 'pending-selected-scopes.sql'), join(root, 'migrations/0010_selected_project_scopes.sql'));
+  await one.applyD1Migrations('DB');
+  assert.deepEqual(await snapshot(), beforeScopes); assert.deepEqual(await triggers(), beforeTriggers);
+  assert.deepEqual((await db.prepare('PRAGMA foreign_key_check').all()).results, []);
+  await assert.rejects(db.prepare("UPDATE messages SET question = 'changed'").run(), /Immutable/);
   console.log('PASS: populated 0007-to-0008 upgrade preserves rows, evidence and leases');
   const legacyRetry = await send(populated, { requestId: randomUUID(), retryOfRequestId: legacyFailure.input.requestId }, 'answer', 'en', one, { 'X-Fixture-Now': at(40_000) });
   assert.equal(legacyRetry.body.status, 'clarification');

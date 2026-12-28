@@ -3,7 +3,7 @@ import type { Clock } from '../ports/Clock.ts';
 import type { ConversationStore } from '../ports/ConversationStore.ts';
 import type { ResourceCatalog } from '../ports/ResourceCatalog.ts';
 import { ConversationUnavailable } from '../shared/conversation.ts';
-import { AdmissionRejected, admissionLimits, assertNotClosed, normalizeSubmission, sameIdentity, type AdmissionLimits, type AdmissionOutcome, type AdmittedMessage } from '../shared/conversation-admission.ts';
+import { AdmissionRejected, admissionLimits, assertNotClosed, freezeScope, normalizeSubmission, sameIdentity, type AdmissionLimits, type AdmissionOutcome, type AdmittedMessage, type SubmittedScope } from '../shared/conversation-admission.ts';
 import { checkFrozenScope, checkNewRetry, checkQuestionLength, checkTurnLimit } from './conversation-admission-policy.ts';
 import { authenticateConversation, CONVERSATION_RETENTION_MS } from './conversations.ts';
 
@@ -49,7 +49,6 @@ export async function admitConversationQuestion(
       if (action === 'recover') throw new AdmissionRejected('invalid_request');
       if (identity.kind === 'retry') origin = checkNewRetry(state, requestId, identity.retryOfRequestId, limits);
       else {
-        if (identity.resourceIds.length) throw new AdmissionRejected('invalid_scope');
         checkQuestionLength(identity.question, limits);
         checkTurnLimit(state, limits);
       }
@@ -70,10 +69,18 @@ export async function admitConversationQuestion(
     if (!frozenScope && identity.kind === 'direct' && (identity.catalogRevision !== publication.catalogRevision || identity.catalogHash !== publication.catalogHash)) {
       return await rejectAfterLookup(new AdmissionRejected('catalog_stale', currentCatalog ?? undefined));
     }
+    let scope: SubmittedScope | undefined;
+    if (!frozenScope && identity.kind === 'direct') {
+      try { scope = freezeScope(publication, identity.resourceIds); }
+      catch (error) {
+        if (!(error instanceof AdmissionRejected)) throw error;
+        return await rejectAfterLookup(error);
+      }
+    }
     const outage = confirmedProcessingOutage(availability, clock.now().getTime());
     if (outage) return await rejectAfterLookup(new AdmissionRejected('provider_unavailable', undefined, outage.resumeAt));
     return await observeReceipt(check => store.admit({ conversationId, sessionTokenHash: tokenHash, requestId, identity,
-      messageId: crypto.randomUUID(), attemptId: crypto.randomUUID(), recover, limits, publication,
+      messageId: crypto.randomUUID(), attemptId: crypto.randomUUID(), recover, limits, publication, ...(scope && { scope }),
       ...(origin && { retryOriginMessageId: origin.messageId }) }, check));
   } catch (error) {
     if (error instanceof ConversationUnavailable || error instanceof AdmissionRejected) throw error;

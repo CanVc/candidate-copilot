@@ -54,8 +54,7 @@ export class D1ConversationStore implements ConversationStore {
     const now = this.nowSql();
     const guard = publicationGuard(publication);
     const identityJson = jcs(identity);
-    const scope = JSON.stringify({ version: 1, mode: 'global_public', catalogRevision: publication.catalogRevision,
-      catalogHash: publication.catalogHash, resources: [], eligibleDocumentIds: publication.catalog.documents.map((d) => d.documentId) });
+    const scope = command.scope ? JSON.stringify(command.scope) : null;
     // Compute the decision again inside the mutation transaction: the earlier
     // authenticated service read is for precedence, never write authorization.
     // Check both frozen membership and the publication validated at preflight.
@@ -323,7 +322,10 @@ function activeMembership(scopeSql: string) {
           AND json_extract(d.document_json, '$.metadata.document_id') = d.document_id
           AND json_extract(d.document_json, '$.metadata.visibility') = 'public'
           AND json_extract(d.document_json, '$.sourceRevision') = p.catalog_revision
-          AND json_extract(d.document_json, '$.sourcePath') = d.source_path)))`;
+          AND json_extract(d.document_json, '$.sourcePath') = d.source_path))
+      AND NOT EXISTS (SELECT 1 FROM json_each(${scopeSql}, '$.resources') chosen, json_each(chosen.value, '$.documentIds') edge
+        WHERE NOT EXISTS (SELECT 1 FROM public_resources r JOIN public_resource_documents m ON m.resource_id = r.resource_id
+          WHERE r.resource_id = json_extract(chosen.value, '$.resourceId') AND m.document_id = edge.value)))`;
 }
 
 function readMessage(row: Record<string, unknown>): AdmittedMessage {

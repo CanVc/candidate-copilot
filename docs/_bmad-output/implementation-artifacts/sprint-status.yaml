@@ -201,7 +201,7 @@ development_status:
   epic-3: in-progress
   # Mechanism complete and reviewed (three rounds, separate session). AC1/OPEN-1 waits for BC's choice of projects, names, descriptions and documents.
   3-1-make-reviewed-public-projects-available-as-resources: review
-  3-2-admit-exact-immutable-selected-project-scopes: backlog
+  3-2-admit-exact-immutable-selected-project-scopes: done
   3-3-enforce-selected-eligibility-through-retrieval-and-finalizat: backlog
   3-4-select-and-remove-projects-without-changing-the-draft: backlog
   3-5-show-immutable-historical-scope-independently-of-next-turn-e: backlog

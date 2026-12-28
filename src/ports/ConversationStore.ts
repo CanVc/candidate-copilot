@@ -1,5 +1,5 @@
 import type { ConversationResult } from '../shared/conversation-result.ts';
-import type { AdmissionLimits, AdmissionOutcome, AdmissionState, ClosingReason, SubmissionIdentity } from '../shared/conversation-admission.ts';
+import type { AdmissionLimits, AdmissionOutcome, AdmissionState, ClosingReason, SubmissionIdentity, SubmittedScope } from '../shared/conversation-admission.ts';
 import type { PublicPublication } from './ResourceCatalog.ts';
 import type { CreationAllowance, CreationWindow } from '../shared/conversation.ts';
 
@@ -34,6 +34,9 @@ export interface AtomicAdmission {
   recover: boolean;
   limits: AdmissionLimits;
   publication: PublicPublication;
+  // For a new direct question only, built from this exact publication, which the
+  // mutation rechecks. A saved question or a retry keeps its persisted scope.
+  scope?: SubmittedScope;
   // Authenticated lineage from the service read, not a client-supplied snapshot.
   // For fresh retry only; the mutation must recheck and copy the persisted origin.
   retryOriginMessageId?: string;

@@ -308,6 +308,46 @@ try {
   assert.deepEqual((await closures(closing)).map((row) => row.request_id).sort(), [neverSent.requestId, racedClosure.requestId].sort());
   assert.equal((await rows(closing)).length, 1);
 
+  // Selected projects: exact maps, frozen with the message, whole or nothing.
+  const projects = (revision, resources, ids = ['doc-a', 'doc-b', 'doc-c']) => {
+    const catalog = normalizeCatalog({ version: 1, catalogRevision: revision.repeat(40), documents: ids.map((documentId) => ({ documentId, sourcePath: `content/public/${documentId}.md` })),
+      resources: Object.entries(resources).map(([resourceId, documentIds]) => ({ resourceId, name: `Projet ${resourceId} ${revision}`, description: 'Synthetic', documentIds })) });
+    return { catalog, hash: createHash('sha256').update(jcs(catalog)).digest('hex') };
+  };
+  const choose = (resourceIds, p, requestId = randomUUID()) => ({ requestId, question: 'Question ciblée ?', selection: { resourceIds, catalogRevision: p.catalog.catalogRevision, catalogHash: p.hash } });
+  const P = projects('1', { x: ['doc-a', 'doc-b'], Y: ['doc-b'], z: ['doc-c'] }); await activate(P);
+  const chosen = await create(), chosenInput = choose(['x', 'Y', 'x'], P);
+  const chosenAdmission = await send(chosen, chosenInput); assert.equal(chosenAdmission.status, 'admitted');
+  const chosenScope = { version: 1, mode: 'selected_resources', catalogRevision: P.catalog.catalogRevision, catalogHash: P.hash,
+    resources: [{ resourceId: 'Y', name: 'Projet Y 1', documentIds: ['doc-b'] }, { resourceId: 'x', name: 'Projet x 1', documentIds: ['doc-a', 'doc-b'] }], eligibleDocumentIds: ['doc-a', 'doc-b'] };
+  assert.deepEqual(chosenAdmission.message.submittedScope, chosenScope);
+  assert.deepEqual(await send(chosen, choose(['Y', 'x'], P, chosenInput.requestId)), { error: 'request_in_progress' }, 'same set, same question');
+  assert.deepEqual(await send(chosen, choose(['x'], P, chosenInput.requestId)), { error: 'request_conflict' });
+  assert.deepEqual(await send(chosen, choose([], P, chosenInput.requestId)), { error: 'request_conflict' });
+  for (const wrong of [['x', 'absent'], ['X'], ['doc-a']]) {
+    const refused = await create(); assert.deepEqual(await send(refused, choose(wrong, P)), { error: 'invalid_scope' }); assert.equal((await rows(refused)).length, 0); assert.equal((await leases(refused)).length, 0);
+  }
+  await assert.rejects(db.prepare("INSERT INTO messages SELECT 'other', conversation_id, 'other', 9, question, created_at, 'other', submission_identity, json_set(submitted_scope, '$.mode', 'global_public'), root_result_cutoff FROM messages WHERE conversation_id = ?").bind(chosen.conversationId).run(), /CHECK/);
+  // Renamed and enlarged maps change nothing already asked; the frozen names and documents remain.
+  const Q = projects('2', { x: ['doc-a', 'doc-b', 'doc-c'], Y: ['doc-b'] }); await activate(Q);
+  const recoveredChoice = await send(chosen, chosenInput, { time: 40_000, action: 'recover' });
+  assert.equal(recoveredChoice.status, 'recovered'); assert.deepEqual(recoveredChoice.message.submittedScope, chosenScope);
+  assert.deepEqual((await read(chosen, 40_000)).body.transcript[0].submittedScope, chosenScope);
+  assert.deepEqual(await send(await create(), choose(['x'], P)), { error: 'catalog_stale' });
+  // A removed project or edge refuses the whole question, although every document is still published.
+  for (const [revision, resources] of [['3', { x: ['doc-a', 'doc-b'] }], ['4', { x: ['doc-a'], Y: ['doc-b'] }]]) {
+    await activate(projects(revision, resources)); const before = await snapshot(chosen);
+    assert.deepEqual(await send(chosen, chosenInput, { time: 90_000, action: 'recover' }), { error: 'scope_unavailable' }); assert.equal(await snapshot(chosen), before);
+  }
+  // The project disappears between the service checks and the atomic admission.
+  await activate(P); const vanished = await create(), pendingChoice = send(vanished, choose(['z'], P), { gate: 'project-race' }); await waiting('project-race');
+  await activate(Q); await release('project-race'); assert.deepEqual(await pendingChoice, { error: 'catalog_stale' }); assert.equal((await rows(vanished)).length, 0);
+  // The mutation itself rechecks the frozen edges, not only the service before it.
+  await activate(P); const edge = await create(), edgeInput = choose(['x'], P); await send(edge, edgeInput);
+  const edgeRecovery = send(edge, edgeInput, { time: 40_000, action: 'recover', gate: 'edge-race' }); await waiting('edge-race');
+  await activate(projects('5', { x: ['doc-a'] })); await release('edge-race', 40_000); assert.deepEqual(await edgeRecovery, { error: 'scope_unavailable' });
+  await activate(A);
+
   // Actual Chromium uses the authenticated public GET only. No production
   // message POST/UI or browser-canonical transcript is introduced by the fixture.
   const browser = await chromium.launch({ executablePath: process.argv[2], env: process.env });
