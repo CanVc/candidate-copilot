@@ -497,7 +497,9 @@ export default function PortfolioEntry() {
       <form className="composer" onSubmit={event => { event.preventDefault(); void send(); }}>
         <label htmlFor="question">{!items.length ? 'Votre première question' : 'Votre prochaine question'}</label>
         {latest && <button type="button" className="read-latest" data-control="read-latest" onClick={() => document.getElementById(`answer-${latest.requestId}`)?.focus()}>Lire le dernier résultat</button>}
-        {state.selected.length > 0 && <ul ref={tokenRow} className="token-row" aria-label="Projets choisis pour la prochaine question">
+        {state.selected.length > 0 && <ul ref={tokenRow} className="token-row" aria-label="Projets choisis pour la prochaine question"
+          // Browsers leave a half-hidden button as it is. Keyboard only: moving the row under a pointer would miss the press.
+          onFocus={event => { if (event.target.matches(':focus-visible')) event.target.closest('li')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }}>
           {state.selected.map(({ resourceId, name }) => <li key={resourceId} data-unavailable={isUnavailable(state, resourceId) || undefined}><span>{isUnavailable(state, resourceId) && 'Indisponible : '}{name}</span>
             <button type="button" data-control={`remove-project:${resourceId}`} aria-label={`Retirer ${name}`} onClick={event => remove(resourceId, event.currentTarget)}><span aria-hidden="true">−</span></button></li>)}
         </ul>}

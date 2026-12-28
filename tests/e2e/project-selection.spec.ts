@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import type { Page } from '@playwright/test';
+import { catalogPreimage, normalizeCatalog } from '../../src/shared/public-catalog';
 import { expect, test } from './local-fixture';
 import { counts, fixtureDb, free, start, status, url } from './portfolio-entry-local';
 
@@ -150,6 +152,32 @@ test('a question refused while the draft and the projects changed gives its text
   await page.reload(); await expect(page.locator('.rejected')).toContainText('Première ?'); await field(page).fill(''); await page.getByRole('button', { name: 'Restaurer la question' }).click();
   await expect(field(page)).toHaveValue('Première ?'); await expect(tokens(page).getByRole('button', { name: /^Retirer/ })).toHaveCount(1); await expect(tokens(page)).toContainText('Prototype');
 });
+for (const { width, height, mobile } of [{ width: 1600, height: 800, mobile: false }, { width: 900, height: 700, mobile: false }, { width: 360, height: 360, mobile: true }]) {
+  test(`forty projects, all chosen, at ${width}×${height}: each stays reachable and removable, and the draft keeps its place`, async ({ local, page: base }) => {
+    await start(local, true, 'projects'); // The real service; only the announced list is replaced, and nothing is sent.
+    const page = await (await base.context().browser()!.newContext({ viewport: { width, height }, ...(mobile && { hasTouch: true, isMobile: true }) })).newPage();
+    const catalogRevision = 'e'.repeat(40), resources = Array.from({ length: 40 }, (_, i) => ({ resourceId: `p${String(i).padStart(2, '0')}`, name: `${String(i).padStart(2, '0')} ${i % 5 ? 'Projet fictif' : 'Projet fictif au nom particulièrement long '.repeat(3).trim()}`, description: 'Description fictive.', documentIds: ['d'] }));
+    const payload = normalizeCatalog({ version: 1, catalogRevision, resources, documents: [{ documentId: 'd', sourcePath: 'content/public/d.md' }] }), catalogHash = createHash('sha256').update(catalogPreimage(payload)).digest('hex');
+    await page.route('**/api/health', route => route.fulfill({ json: { status: 'ok', catalogRevision, catalogHash, catalogAssetPath: `/assets/resources-catalog.${catalogHash}.json` } }));
+    await page.route('**/assets/resources-catalog.*', route => route.fulfill({ json: { catalogHash, payload } }));
+    await enter(page); await field(page).fill('Un brouillon'); const pane = page.locator('.reading-pane'), before = await pane.boundingBox();
+    await open(page).press('Enter'); const choices = library(page).getByRole('button', { name: /^Choisir/ }); await expect(choices).toHaveCount(40); await expect(page.locator('dialog:modal')).toHaveCount(width === 1600 ? 0 : 1);
+    expect(await pane.boundingBox()).toEqual(before);
+    for (let i = 0; i < 40; i++) await choices.nth(i).press('Space');
+    await page.keyboard.press('Escape'); await expect(tokens(page).getByRole('listitem')).toHaveCount(40); await expect(field(page)).toHaveValue('Un brouillon');
+    const row = (await tokens(page).boundingBox())!, removes = tokens(page).getByRole('button', { name: /^Retirer/ });
+    await removes.first().focus();
+    for (let i = 0; i < 40; i++) { // The keyboard alone brings every one into view, in one row.
+      await expect(removes.nth(i)).toBeFocused(); const box = (await removes.nth(i).boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(row.x - 1); expect(box.x + box.width).toBeLessThanOrEqual(row.x + row.width + 1); expect(Math.abs(box.y - (row.y + 4))).toBeLessThan(8);
+      await page.keyboard.press('Tab');
+    }
+    await expect(field(page)).toBeFocused(); await expect(send(page)).toBeInViewport();
+    if (mobile) await removes.nth(39).tap(); else await removes.nth(39).click();
+    await expect(removes).toHaveCount(39); await removes.first().focus(); for (let left = 38; left >= 0; left--) { await page.keyboard.press('Enter'); await expect(removes).toHaveCount(left); }
+    await expect(tokens(page)).toHaveCount(0); await expect(field(page)).toBeFocused(); await expect(field(page)).toHaveValue('Un brouillon'); await counts(local, 1, 0); await page.context().close();
+  });
+}
 test('sources and projects share one place: opening one closes the other', async ({ local, page }) => {
   await start(local, 'middle', true); await page.setViewportSize({ width: 1600, height: 800 }); await enter(page);
   await field(page).fill('Un passage ?'); await send(page).click(); await page.locator('.file-token').click();

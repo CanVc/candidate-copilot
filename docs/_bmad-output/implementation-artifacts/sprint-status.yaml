@@ -207,7 +207,8 @@ development_status:
   3-5-show-immutable-historical-scope-independently-of-next-turn-e: done
   3-6-preserve-original-selected-scope-during-recovery-and-technic: done
   3-7-reconcile-active-selection-with-catalog-changes-and-same-tab: done
-  3-8-verify-project-focused-trust-and-interaction-end-to-end: backlog
+  # Deterministic evidence complete and reviewed (separate session). AC2-AC4 wait for BC: real answers, real phone and screen reader, content and texts.
+  3-8-verify-project-focused-trust-and-interaction-end-to-end: review
   epic-3-retrospective: optional
 
   epic-4: backlog
