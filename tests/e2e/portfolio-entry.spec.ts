@@ -607,6 +607,15 @@ for (const [code, httpStatus, reason, timed] of [
   } finally { await page.close(); }
 });
 
+test('on a phone held sideways, no control of the composer covers another', async ({ local, page }) => {
+  await start(local); await page.goto(url); await free(page).click(); const form = page.locator('.composer');
+  await page.getByRole('textbox').fill('Une question ?'); await page.getByRole('button', { name: 'Envoyer' }).click(); await expect(page.getByRole('button', { name: 'Lire le dernier résultat' })).toBeVisible();
+  for (const width of [320, 360, 420, 480, 500, 530, 568, 600, 640, 700, 844]) for (const height of [320, 355, 390]) {
+    await page.setViewportSize({ width, height });
+    const boxes = await Promise.all([form.locator('label'), form.getByRole('textbox'), ...await form.getByRole('button').all()].map(async part => (await part.boundingBox())!));
+    boxes.forEach((a, i) => boxes.slice(i + 1).forEach(b => expect(Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x) > 1 && Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y) > 1, JSON.stringify({ width, height, a, b })).toBe(false)));
+  }
+});
 test('compact composer after a saved turn: discard the rejected attempt and send exactly the replacement', async ({ local, page }) => {
   await start(local); await page.goto(url); await page.locator('.suggestion').first().click();
   const field = page.getByRole('textbox'), send = page.getByRole('button', { name: 'Envoyer' });

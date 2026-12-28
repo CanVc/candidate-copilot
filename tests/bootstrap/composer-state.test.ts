@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { canVerify, claim, claimRecovery, claimRetry, completedTurns, editDraft, emptyComposer, mergeRead, observationEnded, resolveRejected, retryBlock, settle, type Attempt, type ComposerState, type DirectAttempt, type ReceivedTurn, type TranscriptRow, removeProject, toggleProject } from '../../frontend/src/composer-state';
+import { canVerify, claim, claimRecovery, claimRetry, completedTurns, editDraft, emptyComposer, mergeRead, observationEnded, resolveRejected, retryBlock, settle, type Attempt, type ComposerState, type DirectAttempt, type ReceivedTurn, type TranscriptRow, questionProjects, removeProject, toggleProject } from '../../frontend/src/composer-state';
 import { DEFAULT_ADMISSION_LIMITS, type SubmittedScope } from '../../src/shared/conversation-admission';
 import { completeResult, controlledFailure, validateConversationResult } from '../../src/shared/conversation-result';
 const ready = (text: string): ComposerState => ({ ...emptyComposer(text), authority: { kind: 'ready' } });
@@ -36,6 +36,15 @@ it('changes one project at a time, for the next question only, without touching 
   const cleared = { ...sent, ...removeProject(removeProject(sent, 'a'), 'b'), pending: sent.pending };
   expect(cleared.pending).toBe(sent.pending); expect(cleared.pending!.body.selection.resourceIds).toEqual(['a', 'b']);
   const next = send({ ...editDraft(cleared, 'Suite'), pending: null }); expect(next.pending!.body.selection.resourceIds).toEqual([]);
+});
+it('shows a question with its captured projects, then only with its recorded ones', () => {
+  const sent = send(projects.reduce(toggleProject, ready('Question'))), attempt = sent.pending!;
+  expect(questionProjects(attempt)).toEqual([projects[1], projects[0]]);
+  const saved = scopeOf(['a', 'b']); saved.resources[0]!.name = 'Nom enregistré'; const row: TranscriptRow = { requestId: attempt.body.requestId, messageId: 'm', question: 'Question', createdAt: '2026-12-28T10:00:00.000Z', submittedScope: saved, status: 'interrupted' };
+  expect(questionProjects(attempt, row).map(p => p.name)).toEqual(['Nom enregistré', 'Projet b']);
+  const recovering = claimRecovery({ ...ready(''), rows: [row] }, 'one', row.requestId);
+  expect(questionProjects(recovering.pending).map(p => p.name)).toEqual(['Nom enregistré', 'Projet b']); expect(recovering.pending).toMatchObject({ body: { selection: { resourceIds: ['a', 'b'] } } });
+  expect(questionProjects(send(ready('Globale')).pending)).toEqual([]); expect(send(ready('Globale')).pending).not.toHaveProperty('projects');
 });
 it('settles a question only with a result limited to exactly its own projects', () => {
   const sent = send(projects.reduce(toggleProject, ready('Question'))), attempt = sent.pending!;

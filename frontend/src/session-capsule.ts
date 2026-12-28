@@ -9,7 +9,7 @@ import type { CreatedConversation } from '../../src/shared/conversation';
 // the next questions and where the visitor was reading (references only). Never an answer,
 // an excerpt or the transcript: those are read again from the server.
 export type Capsule = Pick<ComposerState, 'pending' | 'rejected' | 'text' | 'revision' | 'refusedLength' | 'selected'> & { access: CreatedConversation; view: ReadingView | null };
-const version = 3;
+const version = 4;
 const capsuleKey = 'candidate-copilot.conversation', departureKey = 'candidate-copilot.departure';
 
 const hex = (value: unknown, length: RegExp): value is string => typeof value === 'string' && length.test(value);
@@ -28,11 +28,13 @@ function decodeAttempt(value: unknown, conversationId: string): Attempt | null {
     return { conversationId, body: { requestId, retryOfRequestId: body.retryOfRequestId }, question: value.question, scope: value.scope };
   }
   const { selection } = body;
-  if (!exact(value, ['conversationId', 'revision', 'body']) || !integer(value.revision, -1) || !exact(body, ['requestId', 'question', 'selection']) ||
+  const { projects } = value;
+  if (!exact(value, ['conversationId', 'revision', 'body', ...(projects === undefined ? [] : ['projects'])]) || !integer(value.revision, -1) || !exact(body, ['requestId', 'question', 'selection']) ||
       typeof body.question !== 'string' || !object(selection) || !exact(selection, ['catalogRevision', 'catalogHash', 'resourceIds']) ||
       !hex(selection.catalogRevision, /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/) || !hex(selection.catalogHash, /^[a-f0-9]{64}$/) ||
-      !projectIds(selection.resourceIds)) return null;
-  return { conversationId, revision: value.revision, body: { requestId, question: body.question,
+      !projectIds(selection.resourceIds) || (projects !== undefined && !chosenProjects(projects)) ||
+      jcs(projects?.map(project => project.resourceId) ?? []) !== jcs(selection.resourceIds)) return null;
+  return { conversationId, revision: value.revision, ...(projects && { projects }), body: { requestId, question: body.question,
     selection: { catalogRevision: selection.catalogRevision, catalogHash: selection.catalogHash, resourceIds: selection.resourceIds } } };
 }
 const reasons: ReadonlyArray<unknown> = ['unverified', 'access', 'scope', 'stale', 'projects', 'busy', 'limit', 'processor', 'invalid'] satisfies Rejection['kind'][];

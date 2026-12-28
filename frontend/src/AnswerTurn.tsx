@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { isRetryableFailure } from '../../src/shared/conversation-result';
+import type { ChosenProject } from './composer-state';
 import type { OpenSources } from './reading-view';
 import { fitsPanel, Surface, usePanel } from './Surface';
 import { passageFiles, savedIndex, type PassageFile, type SavedAnswer, type SavedExcerpt } from './passage-sources';
@@ -41,8 +42,13 @@ function SourceViewer({ files, selected, panel, id, close }: {
   </Surface>;
 }
 
-export function AnswerTurn({ question, result, headingId, viewerAllowed = true, onOpenViewer, retry, reopen }: {
-  question: string; result: SavedAnswer; headingId?: string; viewerAllowed?: boolean; onOpenViewer?: () => void;
+// The projects a question was sent with. Not a citation, not editable, and nothing at all for a question about every document.
+export function QuestionProjects({ projects }: { projects: readonly ChosenProject[] }) {
+  return projects.length > 0 && <div className="question-projects"><span aria-hidden="true">{projects.length > 1 ? 'Projets' : 'Projet'} :</span>
+    <ul aria-label="Projets de cette question">{projects.map(({ resourceId, name }) => <li key={resourceId}>{name}</li>)}</ul></div>;
+}
+export function AnswerTurn({ question, result, projects = [], headingId, viewerAllowed = true, onOpenViewer, retry, reopen }: {
+  question: string; result: SavedAnswer; projects?: readonly ChosenProject[]; headingId?: string; viewerAllowed?: boolean; onOpenViewer?: () => void;
   retry?: { activate: () => void; blocked?: string | undefined };
   reopen?: OpenSources | undefined; // Sources that were open before a reload, read once when the answer appears.
 }) {
@@ -91,6 +97,7 @@ export function AnswerTurn({ question, result, headingId, viewerAllowed = true, 
       {retry.blocked && <p id={retryReason} className="meta">{retry.blocked}</p>}
     </div>}
     <section className="saved-answer"><h2 id={headingId} data-control="answer" tabIndex={-1}>{labels[result.status]}</h2>
+      <QuestionProjects projects={projects} />
       {passages.map(({ block, files }) => {
         const showing = viewerAllowed && selected?.blockId === block.blockId;
         const props = (fileKey: string | null) => ({ 'data-control': sourceControl(block.blockId, fileKey), 'aria-haspopup': 'dialog' as const,

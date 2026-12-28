@@ -12,6 +12,8 @@ export type Authority = Block | { kind: 'ready' | 'checking' | 'identityUnavaila
 export type Rejection = Block | { kind: 'invalid' } | { kind: 'invalidRetry' };
 export type DirectAttempt = Readonly<{
   conversationId: string; revision: number;
+  // Names shown while the question waits, in the order of its resourceIds. Never sent.
+  projects?: readonly ChosenProject[];
   body: Readonly<{ requestId: string; question: string; selection: Readonly<CatalogIdentity & { resourceIds: readonly string[] }> }>;
 }>;
 // The projects of one verified public catalog, and those chosen for the next questions.
@@ -25,6 +27,10 @@ export type RetryAttempt = Readonly<{
 }>;
 export type Attempt = DirectAttempt | RetryAttempt;
 export const isRetry = (attempt: Attempt): attempt is RetryAttempt => 'question' in attempt;
+// The projects a question was sent with: its recorded scope as soon as the server gave it,
+// until then what was captured with it. Never the current choice or catalog.
+export const questionProjects = (attempt: Attempt | null, row?: Pick<TranscriptRow, 'submittedScope'>): readonly ChosenProject[] =>
+  row ? row.submittedScope.resources : !attempt ? [] : isRetry(attempt) ? attempt.scope.resources : attempt.projects ?? [];
 export const capturedQuestion = (attempt: Attempt) => isRetry(attempt) ? attempt.question : attempt.body.question;
 export function matchesAttemptResult(attempt: Attempt, result: Pick<ConversationResult, 'requestId' | 'retryOfRequestId' | 'submittedScope'>) {
   if (result.requestId !== attempt.body.requestId) return false;
@@ -112,9 +118,10 @@ export function claim(state: ComposerState, conversationId: string, scope: Catal
   if (!canSend(state)) return state;
   const requestId = newRequestId();
   if (!requestId) return { ...state, authority: { kind: 'identityUnavailable' }, lastRejection: null };
-  const selection = Object.freeze({ ...scope, resourceIds: Object.freeze(stringSet(state.selected.map(project => project.resourceId))) });
+  const resourceIds = Object.freeze(stringSet(state.selected.map(project => project.resourceId))), selection = Object.freeze({ ...scope, resourceIds });
+  const projects = Object.freeze(resourceIds.map(id => state.selected.find(project => project.resourceId === id)!));
   const body = Object.freeze({ requestId, question: state.text, selection });
-  return { ...capture(state, Object.freeze({ conversationId, revision: state.revision, body })), text: '', rejected: null, lastRejection: null };
+  return { ...capture(state, Object.freeze({ conversationId, revision: state.revision, body, ...(projects.length && { projects }) })), text: '', rejected: null, lastRejection: null };
 }
 // Why « Réessayer » cannot be activated now, or null. The server rechecks it on activation.
 export function retryBlock(state: ComposerState, turn: ReceivedTurn): 'pending' | 'invalid' | Authority['kind'] | null {
@@ -148,7 +155,8 @@ function recordedAttempt(conversationId: string, row: TranscriptRow): Attempt {
   }
   const { catalogRevision, catalogHash, resources } = row.submittedScope;
   const selection = Object.freeze({ catalogRevision, catalogHash, resourceIds: Object.freeze(resources.map(r => r.resourceId)) });
-  return Object.freeze({ conversationId, revision: -1, body: Object.freeze({ requestId: row.requestId, question: row.question, selection }) });
+  const projects = Object.freeze(resources.map(({ resourceId, name }) => ({ resourceId, name })));
+  return Object.freeze({ conversationId, revision: -1, ...(projects.length && { projects }), body: Object.freeze({ requestId: row.requestId, question: row.question, selection }) });
 }
 // Only the owner of the POST in flight settles it.
 export function settle(state: ComposerState, attempt: Attempt, outcome: Submission): ComposerState {

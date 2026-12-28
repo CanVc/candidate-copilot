@@ -12,7 +12,7 @@ const direct: DirectAttempt = { conversationId, revision: 3, body: { requestId: 
 const retry: Attempt = { conversationId, body: { requestId: id, retryOfRequestId: other }, question: 'Question', scope };
 const capsule = (over: Partial<Capsule> = {}): Capsule => ({ access, pending: null, rejected: null, text: 'Brouillon', revision: 4, refusedLength: null, selected: [], view: null, ...over });
 const selected = [{ resourceId: 'b', name: 'Projet B' }, { resourceId: 'a', name: 'Projet A' }];
-const focused: DirectAttempt = { ...direct, body: { ...direct.body, selection: { ...identity, resourceIds: ['a', 'b'] } } };
+const focused: DirectAttempt = { ...direct, body: { ...direct.body, selection: { ...identity, resourceIds: ['a', 'b'] } }, projects: [selected[1]!, selected[0]!] };
 const view: ReadingView = { guide: false, top: 12.5, anchor: { turn: id, block: 'b1', offset: -40.25 }, caret: { start: 1, end: 2, top: 0 }, focus: { control: 'retry', turn: id },
   sources: { turn: id, block: 'b1', file: '["doc"]', expanded: ['["doc"]'], top: 3 } };
 const row = (over: Partial<TranscriptRow> = {}) => ({ requestId: id, messageId: 'm1', question: direct.body.question, createdAt: '2026-12-28T10:00:00.000Z', submittedScope: scope, status: 'in_progress', ...over }) as TranscriptRow;
@@ -29,9 +29,10 @@ it('keeps no transcript, result or notice, whatever else the state holds', () =>
 it('rejects a whole capsule on any malformed, foreign or other-version part', () => {
   const base = JSON.parse(encodeCapsule(capsule({ pending: direct }))) as Record<string, unknown>;
   for (const raw of [null, '', '{', '[]', '"x"', ...[
-    { version: 2 }, { extra: 1 }, { text: 1 }, { revision: -1 }, { revision: 1.5 }, { refusedLength: 0 },  { refusedLength: '3' }, { access: { ...access, sessionToken: 'x' } }, { access: { ...access, conversationId: other } },
+    { version: 3 }, { extra: 1 }, { text: 1 }, { revision: -1 }, { revision: 1.5 }, { refusedLength: 0 },  { refusedLength: '3' }, { access: { ...access, sessionToken: 'x' } }, { access: { ...access, conversationId: other } },
     { pending: { ...direct, conversationId: other } }, { pending: { ...direct, body: { ...direct.body, requestId: '' } } }, { pending: { ...direct, answer: 'x' } },
     { pending: { ...direct, body: { ...direct.body, selection: { ...identity, resourceIds: ['b', 'a'] } } } }, { pending: { ...direct, body: { ...direct.body, selection: { ...identity, resourceIds: [1] } } } },
+    { pending: { ...focused, projects: selected } }, { pending: { ...focused, projects: undefined } }, { pending: { ...direct, projects: selected } }, { pending: { ...direct, projects: null } },
     { selected: undefined }, { selected: ['a'] }, { selected: [{ resourceId: 'a' }] }, { selected: [selected[0], selected[0]] }, { selected: [{ ...selected[0], description: 'x' }] }, { pending: undefined },
     { pending: { ...retry, scope: { ...scope, mode: 'selected' } } }, { rejected: { attempt: retry, reason: { kind: 'busy' } } }, { rejected: { attempt: direct, reason: { kind: 'other' } } },
   ].map(over => JSON.stringify({ ...base, ...over }))]) expect(decodeCapsule(raw), String(raw)).toBeNull();

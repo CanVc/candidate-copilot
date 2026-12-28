@@ -53,6 +53,11 @@ summary { cursor: pointer; font-weight: 600; }
 .token-row li > span { padding-inline-start: .75rem; overflow: hidden; text-overflow: ellipsis; } /* A long name leaves its neighbour in sight. */
 .composer .token-row button { flex: none; background: transparent; color: var(--green); border-radius: 2rem; min-width: 2.25rem; min-height: 2.25rem; padding: 0; }
 .composer .token-row button:hover { background: var(--mint); }
+/* A sent question's projects wrap: all of them stay in view. Their visible label tells them from cited files. */
+.question-projects { display: flex; align-items: baseline; gap: .5rem; margin: 0 0 .8rem; font-family: var(--font-meta); font-size: .8rem; }
+.question-projects > span { flex: none; }
+.question-projects ul { display: flex; flex-wrap: wrap; gap: .35rem; min-width: 0; margin: 0; padding: 0; list-style: none; }
+.question-projects li { max-width: 100%; background: var(--warm-white); color: var(--green); border: 1px solid var(--source-border); border-radius: 1rem; padding: .15rem .6rem; }
 .project-list { list-style: none; margin: 0; padding: 0; }
 .project-list li { display: flex; align-items: center; gap: .6rem; border-top: 1px solid var(--line); padding-block: .8rem; }
 .project-list li > div { flex: 1; min-width: 0; }
@@ -69,7 +74,8 @@ summary { cursor: pointer; font-weight: 600; }
 /* Narrow and low, as with a phone keyboard open: no spare row, the projects share the label's. */
 @media (max-width: 40rem) and (max-height: 30rem) {
   .composer { position: relative; }
-  .composer > label { font-size: .75rem; display: inline-block; margin-inline-end: 6.2rem; }
+  .composer::before { content: ''; float: right; width: 6.1rem; height: 1.45rem; } /* Its place, for the label and the button that follows. */
+  .composer > label { font-size: .75rem; display: inline-block; white-space: nowrap; }
   .composer .resources { position: absolute; top: .4rem; right: .5rem; font-size: .75rem; padding: .05rem .5rem; min-height: 24px; }
   .composer div > .meta, .composer div > :last-child { grid-row: 1; }
 }

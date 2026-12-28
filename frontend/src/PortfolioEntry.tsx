@@ -1,14 +1,14 @@
 import { useEffect, useLayoutEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { CREATION_UNCERTAINTY_NOTICE, type CreatedConversation } from '../../src/shared/conversation';
 import { countQuestionCharacters, DEFAULT_ADMISSION_LIMITS, type CatalogIdentity } from '../../src/shared/conversation-admission';
-import { canSend, canVerify, capturedQuestion, claim, claimRecovery, claimRetry, clearAccess, editDraft, emptyComposer, inputProblem, isRetry, mergeRead, observationEnded,
+import { canSend, canVerify, capturedQuestion, claim, claimRecovery, claimRetry, clearAccess, editDraft, emptyComposer, inputProblem, isRetry, mergeRead, observationEnded, questionProjects,
   removeProject, resolveRejected, restoredComposer, toggleProject, resumedComposer, retryBlock, settle, waiting, type Attempt, type Authority, type ComposerState, type ReceivedTurn, type Refused, type Rejection, type TranscriptRow } from './composer-state';
 import { createEntry, currentCatalog, endOpening, observationIntervalMs, observationWindowMs, readConversation, readProjects, receiveOpening, submitAttempt } from './entry-transport';
 
 import { arrive, clearCapsule, disownCapsule, markDeparture, saveCapsule, stillCurrent } from './session-capsule';
 import { captureView, restoreCaret, restoreFocus, restoreReading } from './reading-position';
 import type { ReadingView } from './reading-view';
-import { AnswerTurn } from './AnswerTurn';
+import { AnswerTurn, QuestionProjects } from './AnswerTurn';
 import { ProjectLibrary } from './ProjectLibrary';
 import { usePanel } from './Surface';
 
@@ -264,12 +264,14 @@ export default function PortfolioEntry() {
       if (pending && live(owner, signal) && observedWaiting(pending)) void observe(owner, signal, pending);
     });
   }
-  async function loadProjects(owner: Session, signal: AbortSignal, identity: CatalogIdentity) {
+  async function loadProjects(owner: Session, signal: AbortSignal, identity: CatalogIdentity): Promise<void> {
     if (current.current.catalog?.catalogHash === identity.catalogHash) return;
     const catalog = await readProjects(identity, signal);
-    // A newer identity has its own read, and a late failure never erases a list read meanwhile.
-    if (!live(owner, signal) || (owner.scope && owner.scope.catalogHash !== identity.catalogHash) || current.current.catalog?.catalogHash === identity.catalogHash) return;
-    showProjects(catalog);
+    if (!live(owner, signal)) return;
+    // The identity was renewed meanwhile: only its own list counts.
+    if (owner.scope && owner.scope.catalogHash !== identity.catalogHash) return loadProjects(owner, signal, owner.scope);
+    // A late failure never erases a list read meanwhile.
+    if (current.current.catalog?.catalogHash !== identity.catalogHash) showProjects(catalog);
   }
   // Never an older list in place of one that cannot be read.
   function showProjects(catalog: ComposerState['catalog']) {
@@ -457,13 +459,15 @@ export default function PortfolioEntry() {
           const mine = pending?.body.requestId === requestId, result = row?.status === 'completed' ? row.result : undefined;
           const obtainable = mine ? state.phase === 'unknown' && !state.unread : !pending && row?.status === 'interrupted';
           const refused = notice?.kind === 'refused' && notice.requestId === requestId ? notice.reason : undefined;
+          const projects = questionProjects(mine ? pending : null, row);
           return <div key={requestId} className="turn-focus" data-turn={requestId} data-control="turn" tabIndex={-1}>
-            {result ? <AnswerTurn question={question} result={result}
+            {result ? <AnswerTurn question={question} result={result} projects={projects}
               headingId={`answer-${requestId}`} viewerAllowed={viewer === requestId} onOpenViewer={() => { setLibrary(null); setViewer(requestId); }}
               reopen={kept?.view?.sources?.turn === requestId && continued.current ? kept.view.sources : undefined}
               retry={{ activate: () => void retry(requestId), blocked: retryReason({ question, result }) }} /> :
             <article className="pending-turn" aria-label="Question envoyée, résultat non confirmé">
               <p className="sent-question">{question}</p>
+              <QuestionProjects projects={projects} />
               {row?.status === 'interrupted' && !mine && <span>Traitement interrompu</span>}
               {mine && waiting(state) && <span aria-hidden="true" className="waiting"><span className="assistant-badge">Assistant</span> ••• </span>}
               {obtainable && <button type="button" className="obtain" data-control="obtain" aria-label="Obtenir la réponse"

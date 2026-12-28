@@ -72,6 +72,7 @@ for (const { name, width, height, text } of sizes) {
     await expect(library.getByRole('button', { name: /^Choisir/ })).toHaveCount(3); await audit(page, 'projects');
     for (const choice of await library.getByRole('button', { name: /^Choisir/ }).all()) await choice.click(); await audit(page, 'all projects chosen');
     await page.keyboard.press('Escape'); await field(page).fill('Une question ?'); await expect(page.locator('.token-row li')).toHaveCount(3); await audit(page, 'tokens');
+    await send(page).click(); await expect(page.locator('.saved-answer .question-projects li')).toHaveCount(3); await audit(page, 'projects of a sent question');
   });
   test(`${name}: failure, retry, unknown result, limit and lost access are readable, named, reachable and never overflow`, async ({ local, page }) => {
     await start(local, 'retry'); await size(page); await page.goto(url); await free(page).click();

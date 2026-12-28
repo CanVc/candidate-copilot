@@ -66,6 +66,26 @@ test('a catalog changed while projects are chosen: after « Vérifier à nouveau
   await expect(send(page)).toBeEnabled(); await expect(tokens(page).getByRole('listitem')).toHaveCount(1); expect(hashes).toHaveLength(1);
   await send(page).click(); await expect(page.locator('.answer-turn')).toHaveCount(1); expect(new Set(hashes).size).toBe(2); await counts(local, 1, 1);
 });
+const past = (page: Page, turn: number) => page.locator('[data-turn]').nth(turn).getByRole('list', { name: 'Projets de cette question' });
+test('each question keeps the projects it was sent with, whatever is chosen, renamed or reloaded afterwards', async ({ local, page }) => {
+  await start(local, 'slow', 'projects'); await page.setViewportSize({ width: 360, height: 640 }); await enter(page);
+  await open(page).click(); await choice(page, names.reserves).click(); await choice(page, names.collections).click(); await page.keyboard.press('Escape');
+  const posts: unknown[] = []; page.on('request', request => { if (request.method() === 'POST' && request.url().endsWith('/messages')) posts.push(request.postDataJSON()); });
+  await field(page).fill('Une question ?'); await send(page).click(); await expect(page.locator('.waiting')).toBeVisible();
+  const both = [names.reserves, names.collections]; // The recorded order: identifiers, not presses.
+  await expect(past(page, 0).getByRole('listitem')).toHaveText(both); await expect(past(page, 0).getByRole('button')).toHaveCount(0);
+  // The next question is prepared meanwhile; nothing of it reaches the one waiting.
+  await field(page).fill('La suivante'); await tokens(page).getByRole('button', { name: `Retirer ${names.collections}` }).click(); await expect(send(page)).toBeDisabled();
+  await expect(past(page, 0).getByRole('listitem')).toHaveText(both);
+  await page.reload(); await expect(past(page, 0).getByRole('listitem')).toHaveText(both); // Also while it is still being processed.
+  await expect(page.locator('.answer-turn')).toHaveCount(1, { timeout: 15_000 }); await expect(past(page, 0).getByRole('listitem')).toHaveText(both);
+  await expect(page.locator('.saved-answer .question-projects + .answer-passage')).toHaveCount(1); // Inside the answer, right before its text.
+  await expect(field(page)).toHaveValue('La suivante'); await expect(tokens(page).getByRole('listitem')).toHaveText([`${names.reserves}−`]);
+  const tops = await past(page, 0).getByRole('listitem').evaluateAll(items => items.map(item => (item as unknown as { offsetTop: number }).offsetTop)); expect(tops[1]).toBeGreaterThan(tops[0]!); // Wrapped, all in view.
+  await tokens(page).getByRole('button').click(); await expect(send(page)).toBeEnabled(); await send(page).click(); await expect(page.locator('.waiting')).toBeVisible();
+  await expect(past(page, 1)).toHaveCount(0); await expect(page.locator('.answer-turn')).toHaveCount(2, { timeout: 15_000 }); await expect(past(page, 1)).toHaveCount(0); expect(posts).toHaveLength(2);
+  await fixtureDb(local, 'replace-renamed-projects'); await page.reload(); await expect(page.locator('.answer-turn')).toHaveCount(2); await expect(past(page, 0).getByRole('listitem')).toHaveText(both);
+});
 test('sources and projects share one place: opening one closes the other', async ({ local, page }) => {
   await start(local, 'middle', true); await page.setViewportSize({ width: 1600, height: 800 }); await enter(page);
   await field(page).fill('Un passage ?'); await send(page).click(); await page.locator('.file-token').click();
