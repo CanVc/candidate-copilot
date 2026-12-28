@@ -13,7 +13,7 @@ const ruleIds = ['private_path', 'synthetic_private', 'private_key', 'email', 'c
 type RuleId = typeof ruleIds[number];
 type Code = 'POLICY_INVALID' | 'SOURCE_BOUNDARY' | 'SOURCE_READ' | 'EMPTY_CORPUS' | 'FRONTMATTER_INVALID' |
   'YAML_INVALID' | 'YAML_UNSUPPORTED' | 'METADATA_INVALID' | 'TIMESTAMP_INVALID' | 'DUPLICATE_ID' |
-  'REVISION_INVALID' | 'SNAPSHOT_MISMATCH' | `FORBIDDEN_${Uppercase<RuleId>}`;
+  'REVISION_INVALID' | 'SNAPSHOT_MISMATCH' | 'HISTORY_INCOMPLETE' | 'ID_REUSED' | `FORBIDDEN_${Uppercase<RuleId>}`;
 export interface Diagnostic {
   code: Code;
   document: number | null;
@@ -112,6 +112,21 @@ function readConfiguration(path: string): Buffer {
     directory.check();
     return bytes;
   } finally { directory.close(); }
+}
+
+const identityKey = ({ field, id }: { field: string; id: string }) => `${field}:${id}`;
+// Identities declared by one Markdown version, or null when a mistake hides one:
+// only a fully readable version can prove that an identity was removed.
+function declaredIds(path: string, bytes: Uint8Array): Array<{ field: 'document_id' | 'resource_id'; id: string }> | null {
+  try {
+    const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(decodeUtf8(bytes));
+    const yaml = match && parseDocument(match[1]!, { uniqueKeys: true, prettyErrors: false, strict: true });
+    if (!yaml || yaml.errors.length || !isMap(yaml.contents)) return null;
+    if (yaml.contents.items.some((pair) => !isScalar(pair.key) || !publicFields.has(String(pair.key.value)))) return null;
+    const project = path.startsWith('content/public/resources/') || yaml.has('document_ids') || resourceFields.some((field) => yaml.has(field));
+    const ids = (project ? ['document_id', 'resource_id'] as const : ['document_id'] as const).map((field) => ({ field, id: yaml.get(field) }));
+    return ids.every((identity): identity is { field: 'document_id' | 'resource_id'; id: string } => typeof identity.id === 'string' && !!identity.id.trim()) ? ids : null;
+  } catch { return null; }
 }
 
 function validTimestamp(value: string): boolean {
@@ -308,10 +323,10 @@ function validate(repositoryRoot: string, options: { revision?: string; policy?:
             git(['rev-parse', '--verify', revision]).toString('ascii').replace(/\n$/, '') !== revision) {
           add('REVISION_INVALID'); return finish();
         }
-        const entries = decodeUtf8(git(['ls-tree', '-rz', '--full-tree', revision, '--', 'content/public/'])).split('\0').filter(Boolean);
+        const tree = (commit: string) => decodeUtf8(git(['ls-tree', '-rz', '--full-tree', commit, '--', 'content/public/'])).split('\0').filter(Boolean);
         const snapshot = new Map<string, string>();
         let mismatch = false;
-        for (const entry of entries) {
+        for (const entry of tree(revision)) {
           const match = /^(\d+) (\w+) ([0-9a-f]+)\t([\s\S]+)$/.exec(entry);
           if (!match) throw new Error();
           const [, mode, type, oid, path] = match;
@@ -327,6 +342,29 @@ function validate(repositoryRoot: string, options: { revision?: string; policy?:
           committed.push({ path: source.path, bytes });
         }
         if (mismatch) add('SNAPSHOT_MISMATCH');
+        // Published identities are never recycled: an id absent from any earlier
+        // version cannot come back, whatever it now names. Needs the full history.
+        if (git(['rev-parse', '--is-shallow-repository']).toString('utf8').trim() !== 'false') { add('HISTORY_INCOMPLETE'); return finish(); }
+        const blobs = new Map<string, ReturnType<typeof declaredIds>>();
+        const current = committed.flatMap((source) => (declaredIds(source.path, source.bytes) ?? []).map((identity) => (
+          { ...identity, ordinal: sources.find((s) => s.path === source.path)!.ordinal, removed: false, reused: false })));
+        for (const commit of git(['rev-list', '--first-parent', revision, '--', 'content/public/']).toString('utf8').split('\n').filter(Boolean)) {
+          const versions = tree(commit).flatMap((entry) => {
+            const match = /^\d+ blob ([0-9a-f]+)\t([\s\S]+\.md)$/.exec(entry);
+            if (!match) return [];
+            const [version, oid, path] = match; // Mode, content and path: the path decides what a file must declare.
+            if (!blobs.has(version)) blobs.set(version, declaredIds(path!, git(['cat-file', 'blob', oid!])));
+            return [blobs.get(version) ?? null];
+          });
+          if (versions.includes(null)) continue; // An unreadable version proves no removal.
+          const keys = versions.flatMap((ids) => ids!.map(identityKey)), present = new Set(keys);
+          if (present.size !== keys.length) continue; // Nor does one where a duplicate hides an identity.
+          for (const identity of current) {
+            if (!present.has(identityKey(identity))) identity.removed = true;
+            else if (identity.removed) identity.reused = true;
+          }
+        }
+        for (const { reused, ordinal, field } of current) if (reused) add('ID_REUSED', ordinal, field);
       } catch { add('REVISION_INVALID'); }
       return finishFresh(revision);
     }

@@ -23,3 +23,9 @@ Run `npm run content:check`. Local success reports `sourceRevision: null`; only 
 `content/private/` is local-only, ignored by Git and outside application entrypoints. Never place private material in browser assets, imports or hosted build contexts; Git ignores are not a publication boundary. The selected private originals and versioned fixture drafts remain unchanged and unapproved as-is; this approval applies only to the prepared development copies.
 
 Story 2.0's accepted workflow and real pilots remain historical evidence, not replaced by fiction and not automatically promoted. Real-portfolio replacement still requires BC's explicit selection, factual and standalone-comprehension review, publication authorization, actual metadata, deliberate copying and unchanged safety/provenance validation. Disclose actual authoring-model/session-log processing and obtain BC consent before remote processing of nonpublic material. Story 3.1 owns project Resource descriptors/maps, not new selectable types for every editorial category. Real-content, actual-model grounding/missing-information evaluations and launch approval remain separate obligations before recruiter use.
+
+## Project descriptors and identities
+
+A selectable project is one reviewed file in `public/resources/` with `resource_id`, `resource_name`, `resource_description` and an explicit `document_ids` list. Draft proposals for the fictional corpus are in `tests/fixtures/project-descriptors/`; BC has not reviewed them.
+
+A `document_id` or `resource_id` removed in a commit can never be used again, even to restore the same file: `content:check --revision` answers `ID_REUSED`. Rename, move or edit freely; to bring something back, give it new identities. Certification needs the full Git history.

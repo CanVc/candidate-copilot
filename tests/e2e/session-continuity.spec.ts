@@ -310,3 +310,13 @@ test('sources reopened after a reload never take the focus of a visitor who is w
   await expect(page.locator('.answer-turn')).toHaveCount(1); await page.keyboard.type(' def gh');
   await expect(field(page)).toHaveValue('Bonjour le monde abc def gh'); await expect(viewer).toHaveCount(0);
 });
+
+test('publishing projects and renaming documents changes neither the saved answers nor their sources', async ({ local, page }) => {
+  await start(local, 'middle'); await openWithAnswer(page);
+  let transcript: unknown[] | undefined;
+  await page.route('**/api/conversations/*', async route => { const response = await route.fetch(); transcript = (await response.json() as { transcript: unknown[] }).transcript; await route.fulfill({ response }).catch(() => {}); });
+  const reread = async () => { transcript = undefined; await page.reload(); await expect(page.locator('.answer-turn')).toHaveCount(1); return transcript; };
+  const before = await reread(); expect(before).toHaveLength(1); expect(JSON.stringify(before)).toContain('sourceExcerptId');
+  await fixtureDb(local, 'replace-projects');
+  expect(await reread()).toEqual(before);
+});

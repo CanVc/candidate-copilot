@@ -352,6 +352,59 @@ describe('tools/public-content/build.ts committed artifact bundle', () => {
     }
     expect(buildPublicContent(path, commit(path)).ok).toBe(false);
   });
+  it('keeps identities through renames and text edits, but never lets a removed one come back', () => {
+    const path = repository(); const project = (extra = '') => sheet(`Texte ${extra}\n`, descriptor).replace('document_id: "d-a"', 'document_id: "d-p"');
+    write(path, 'content/public/resources/p.md', project()); commit(path);
+    fs.renameSync(join(path, 'content/public/resources/p.md'), join(path, 'content/public/resources/q.md'));
+    write(path, 'content/public/resources/q.md', project('modifié').replace('resource_name: A', 'resource_name: Renommé'));
+    const renamed = commit(path); expect(validator.validatePublicContent(path, { revision: renamed })).toMatchObject({ ok: true, diagnostics: [] });
+    fs.rmSync(join(path, 'content/public/resources/q.md')); expect(validator.validatePublicContent(path, { revision: commit(path) }).ok).toBe(true);
+    write(path, 'content/public/resources/r.md', project().replace('document_id: "d-p"', 'document_id: "d-new"'));
+    const reused = commit(path); const result = validator.validatePublicContent(path, { revision: reused });
+    expect(result).toMatchObject({ ok: false, sourceRevision: null, diagnostics: [{ code: 'ID_REUSED', document: 2, field: 'resource_id' }] });
+    expect(() => assemblePublicArtifacts(path, reused)).toThrow();
+    write(path, 'content/public/resources/r.md', project().replace('p-a', 'p-new'));
+    expect(validator.validatePublicContent(path, { revision: commit(path) }).diagnostics).toEqual([{ code: 'ID_REUSED', document: 2, field: 'document_id' }]);
+    write(path, 'content/public/resources/r.md', project().replace('p-a', 'p-new').replace('document_id: "d-p"', 'document_id: "d-other"'));
+    expect(validator.validatePublicContent(path, { revision: commit(path) }).ok).toBe(true);
+  });
+  it.each([
+    ['blank line first', (s: string) => `\n${s}`], ['byte order mark', (s: string) => `\ufeff${s}`], ['no closing fence', (s: string) => s.replace('\n---\n', '\n')],
+    ['space after the fence', (s: string) => s.replace('---\n', '--- \n')], ['broken YAML', () => '---\n[broken\n---\n'], ['empty file', () => ''],
+    ['mistyped document_id', (s: string) => s.replace('document_id:', 'documnt_id:')], ['mistyped resource_id', (s: string) => s.replace('resource_id:', 'ressource_id:')],
+    ['missing resource_id', (s: string) => s.replace('resource_id: p-a\n', '')], ['blank document_id', (s: string) => s.replace('"d-p"', '" "')], ['numeric resource_id', (s: string) => s.replace('p-a', '12')],
+  ])('a mistake committed then corrected never condemns an identity: %s', (_name, mistake) => {
+    const path = repository(); const good = sheet(undefined, descriptor).replace('document_id: "d-a"', 'document_id: "d-p"'), file = 'content/public/resources/p.md';
+    write(path, file, good); commit(path); expect(mistake(good)).not.toBe(good);
+    write(path, file, mistake(good)); expect(buildPublicContent(path, commit(path)).ok).toBe(false);
+    write(path, file, good); expect(validator.validatePublicContent(path, { revision: commit(path) })).toMatchObject({ ok: true, diagnostics: [] });
+  });
+  it.each([['document_id', '"d-p"', '"d-a"'], ['resource_id', 'p-a', 'p-b']])('an identity overwritten by another file\'s %s then corrected is not condemned', (_field, own, other) => {
+    const path = repository(); const good = sheet(undefined, descriptor).replace('document_id: "d-a"', 'document_id: "d-p"'), file = 'content/public/resources/p.md';
+    write(path, 'content/public/resources/b.md', sheet(undefined, descriptor.replace('p-a', 'p-b')).replace('document_id: "d-a"', 'document_id: "d-b"'));
+    write(path, file, good); commit(path); write(path, file, good.replace(own, other)); expect(buildPublicContent(path, commit(path)).ok).toBe(false);
+    write(path, file, good); expect(validator.validatePublicContent(path, { revision: commit(path) })).toMatchObject({ ok: true, diagnostics: [] });
+  });
+  it('refuses to certify a truncated history', () => {
+    const path = repository(); commit(path); write(path, 'content/public/a.md', sheet('Autre.\n')); commit(path);
+    const clone = fs.mkdtempSync(join(tmpdir(), 'public-artifacts-')); temporary.push(clone);
+    git(clone, ['clone', '--quiet', '--depth=1', `file://${path}`, 'copy']);
+    expect(validator.validatePublicContent(join(clone, 'copy'), { revision: git(join(clone, 'copy'), ['rev-parse', 'HEAD']) }).diagnostics).toEqual([{ code: 'HISTORY_INCOMPLETE', document: null }]);
+  });
+  it('builds the draft project descriptors over the approved fictional sheets, one project per sheet', () => {
+    const path = repository(); fs.rmSync(join(path, 'content/public/a.md'));
+    for (const name of fs.readdirSync(join(root, 'content/public')).filter((file) => file.endsWith('.md'))) write(path, `content/public/${name}`, fs.readFileSync(join(root, 'content/public', name), 'utf8'));
+    const drafts = fs.readdirSync(join(root, 'tests/fixtures/project-descriptors'));
+    const draft = (name: string) => fs.readFileSync(join(root, 'tests/fixtures/project-descriptors', name), 'utf8');
+    // Copied as they are, unsigned drafts are refused.
+    for (const name of drafts) write(path, `content/public/resources/${name}`, draft(name));
+    expect(buildPublicContent(path, commit(path)).ok).toBe(false);
+    for (const name of drafts) write(path, `content/public/resources/${name}`, draft(name).replace('reviewed_by: ""', 'reviewed_by: "TEST"').replace('reviewed_at: ""', 'reviewed_at: "2026-12-28T12:00:00Z"'));
+    const bundle = assemblePublicArtifacts(path, commit(path)); const { resources, documents } = JSON.parse(bundle.files[`assets/resources-catalog.${bundle.catalogHash}.json`]!).payload;
+    expect(resources).toHaveLength(3); expect(documents).toHaveLength(6);
+    const sheets = documents.filter((d: { sourcePath: string }) => !d.sourcePath.includes('/resources/')).map((d: { documentId: string }) => d.documentId).sort();
+    expect(resources.flatMap((r: { documentIds: string[] }) => r.documentIds).sort()).toEqual(sheets);
+  });
   it('allows shared documents and repeated map members, never implicitly self-maps descriptors', () => {
     const path = repository(sheet(undefined, descriptor.replace('[d-a]', '[d-b, d-b]')));
     fs.mkdirSync(join(path, 'content/public/resources'));

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertLocalD1Target } from '../../scripts/local-d1-target.mjs';
@@ -31,7 +31,7 @@ try {
       (SELECT count(*) FROM messages) AS messages, (SELECT count(*) FROM answers) AS answers`).first()));
   } else if (process.argv[2] === 'remove-publication') {
     await db.batch(['active_publication', 'public_chunks_fts', 'public_chunks', 'public_documents'].map(table => db.prepare(`DELETE FROM ${table}`)));
-  } else if (['seed', 'replace-full', 'replace-withdrawn'].includes(process.argv[2])) {
+  } else if (['seed', 'seed-projects', 'replace-full', 'replace-withdrawn', 'replace-projects'].includes(process.argv[2])) {
     // Exactly these approved fictional development copies, never a content directory walk.
     const revision = '4323afe312f43b6b87a014abee062e03e12f6022';
     const pinned = {
@@ -43,15 +43,23 @@ try {
     const bundle = assembleValidatedArtifacts(entries.map(([name, hash]) => {
       const path = `content/public/${name}`, bytes = readFileSync(join(root, path));
       if (createHash('sha256').update(bytes).digest('hex') !== hash) throw new Error('Unexpected public fixture');
-      return { path, bytes };
-    }), revision);
+      // The republication also renames every sheet: saved sources must keep their former title.
+      return { path, bytes: process.argv[2] === 'replace-projects' ? Buffer.from(bytes.toString('utf8').replace('title: "Fiction', 'title: "Renommé')) : bytes };
+    }).concat(!process.argv[2].endsWith('-projects') ? [] :
+      // Draft descriptors for tests only, never a reviewed publication.
+      readdirSync(join(root, 'tests/fixtures/project-descriptors')).map(name => ({ path: `content/public/resources/${name}`,
+        bytes: Buffer.from(readFileSync(join(root, 'tests/fixtures/project-descriptors', name), 'utf8')
+          .replace('reviewed_by: ""', 'reviewed_by: "TEST"').replace('reviewed_at: ""', 'reviewed_at: "2026-12-28T12:00:00Z"')) }))), revision);
+    const { resources } = JSON.parse(bundle.files[`assets/resources-catalog.${bundle.catalogHash}.json`]).payload;
     const search = JSON.parse(bundle.files[`search-artifacts.${bundle.searchHash}.json`]);
     await db.batch([
-      ...(process.argv[2] === 'seed' ? [] : ['active_publication', 'public_chunks_fts', 'public_chunks', 'public_documents'].map(table => db.prepare(`DELETE FROM ${table}`))),
+      ...(process.argv[2].startsWith('seed') ? [] : ['active_publication', 'public_chunks_fts', 'public_chunks', 'public_resource_documents', 'public_resources', 'public_documents'].map(table => db.prepare(`DELETE FROM ${table}`))),
       ...search.documents.map(d => db.prepare('INSERT INTO public_documents VALUES (?,?,?,?)').bind(d.documentId, d.sourcePath,
         JSON.stringify(d), search.chunks.filter(c => c.documentId === d.documentId).length)),
       ...search.chunks.flatMap(c => [db.prepare('INSERT INTO public_chunks VALUES (?,?,?,?)').bind(c.chunkId,c.documentId,c.ordinal,JSON.stringify(c)),
         db.prepare('INSERT INTO public_chunks_fts (chunk_id,text) VALUES (?,?)').bind(c.chunkId,c.text)]),
+      ...resources.flatMap(r => [db.prepare('INSERT INTO public_resources VALUES (?,?,?)').bind(r.resourceId, r.name, r.description),
+        ...r.documentIds.map(id => db.prepare('INSERT INTO public_resource_documents VALUES (?,?)').bind(r.resourceId, id))]),
       db.prepare('INSERT INTO active_publication VALUES (1,?,?,?)').bind(revision, bundle.catalogHash, new Date().toISOString()),
     ]);
   } else throw new Error('Unknown fixture action');
