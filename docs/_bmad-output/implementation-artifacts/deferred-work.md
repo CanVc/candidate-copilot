@@ -79,3 +79,7 @@
 - source_spec: `docs/_bmad-output/implementation-artifacts/spec-2-21-restore-reading-state-and-observe-reloaded-work-without-resubmission.md`
   summary: Narrowing the window while writing with the sources panel open turns it into a modal sheet that takes the focus of the draft (low, present before 2.21).
   evidence: Reproduced by resizing during typing. The draft is intact; closing the sheet returns to the citation, not to the draft.
+
+- source_spec: `docs/_bmad-output/implementation-artifacts/spec-3-3-enforce-selected-eligibility-through-retrieval-and-finalization.md`
+  summary: Many or very long project names can use the budget of the catalog given to interpretation (low).
+  evidence: Names are added before catalog entries and share their bounds. Scope, history and evidence are unaffected. Unreachable without published projects; reconsider with BC's real names.

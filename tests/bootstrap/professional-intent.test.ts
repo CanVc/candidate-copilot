@@ -264,6 +264,34 @@ describe('bounded server-only professional intent preparation', () => {
     const p = structuredClone(publication); p.catalog.documents = []; f.catalog.readSnapshot.mockResolvedValue(p);
     expect(await f.processor.process(message, emptyContext)).toEqual({ failure: 'scope_unavailable' });
   });
+  const chosen = (names: string[]): AdmittedMessage => ({ ...message, submittedScope: { ...message.submittedScope, mode: 'selected_resources',
+    resources: names.map((name, i) => ({ resourceId: `r-${String(i).padStart(3, '0')}`, name, documentIds: ['doc'] })) } });
+  const publishing = (current: AdmittedMessage): PublicPublication => ({ ...structuredClone(publication), catalog: { ...structuredClone(publication.catalog),
+    resources: [...current.submittedScope.resources.map((r) => ({ ...r, name: 'Current label', description: 'Chosen project' })), { resourceId: 'unchosen', name: 'Unchosen project', description: 'Same document', documentIds: ['doc'] }] } });
+  it('interprets with the frozen names and only the chosen projects', async () => {
+    const f = fixture(), current = chosen(['Projet A']); f.catalog.readSnapshot.mockResolvedValue(publishing(current));
+    const prepared = await f.preparation.prepare(current, emptyContext);
+    expect(prepared.kind === 'ready' && prepared.request.documentaryScope).toEqual({ mode: 'selected_resources', resourceNames: ['Projet A'] });
+    expect(prepared.kind === 'ready' && prepared.request.publicCatalog.map((e) => e.topic)).toEqual(['doc title', 'architecture', 'Current label']);
+  });
+  it('project names never prevent interpretation nor displace the necessary history', async () => {
+    const history = prior(); history.question = 'q'.repeat(9000);
+    for (const [names, kept] of [[['x'.repeat(601), 'B'], 1], [['x'.repeat(601)], 0], [Array.from({ length: 41 }, (_, i) => `P${i}`), 40], [Array.from({ length: 40 }, () => 'n'.repeat(600)), null]] as Array<[string[], number | null]>) {
+      const f = fixture(), current = chosen(names); f.catalog.readSnapshot.mockResolvedValue(publishing(current));
+      const prepared = await f.preparation.prepare(current, { precedingMessages: [history], contextAvailable: true });
+      if (prepared.kind !== 'ready') throw new Error(prepared.kind);
+      expect(prepared.request.conversationContext).toHaveLength(2); expect(prepared.request.documentaryScope.mode).toBe('selected_resources');
+      if (kept !== null) expect(prepared.request.documentaryScope.resourceNames).toHaveLength(kept);
+    }
+  });
+  it('a missing project or link stops the question before any interpretation, although its document is still public', async () => {
+    const current = chosen(['A', 'B']);
+    for (const lose of [(p: PublicPublication) => p.catalog.resources.shift(), (p: PublicPublication) => { p.catalog.resources[0]!.documentIds = ['outside']; }]) {
+      const f = fixture(), p = publishing(current); lose(p); f.catalog.readSnapshot.mockResolvedValue(p);
+      expect(await f.processor.process(current, emptyContext)).toEqual({ failure: 'scope_unavailable' });
+      expect(f.script).not.toHaveBeenCalled(); expect(f.continuation.continue).not.toHaveBeenCalled();
+    }
+  });
   it('catalog dependency exceptions are controlled', async () => {
     const f = fixture(); f.catalog.readSnapshot.mockRejectedValue(new Error('RAW_DATABASE'));
     expect(await f.processor.process(message, emptyContext)).toEqual({ failure: 'processing_unavailable' }); expect(f.script).not.toHaveBeenCalled();

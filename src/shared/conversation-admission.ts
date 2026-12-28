@@ -40,6 +40,15 @@ export function freezeScope({ catalogRevision, catalogHash, catalog }: { catalog
   });
   return { ...identity, mode: 'selected_resources', resources, eligibleDocumentIds: stringSet(resources.flatMap((r) => r.documentIds)) };
 }
+// Every original document, project and link must still be published. Additions and
+// renames are ignored; a loss makes the whole scope unavailable, never a smaller one.
+export function scopeAvailable(scope: SubmittedScope, catalog: PublicCatalogPayload): boolean {
+  return scope.eligibleDocumentIds.length > 0 && scope.eligibleDocumentIds.every((id) => catalog.documents.some((d) => d.documentId === id)) &&
+    scope.resources.every(({ resourceId, documentIds }) => {
+      const current = catalog.resources.find((r) => r.resourceId === resourceId);
+      return !!current && documentIds.every((id) => current.documentIds.includes(id));
+    });
+}
 const canonicalIds = (value: unknown) => Array.isArray(value) && value.length > 0 && jcs(stringSet(value)) === jcs(value);
 export function validateSubmittedScope(value: unknown): asserts value is SubmittedScope {
   const scope = exactObject(value, ['version', 'mode', 'catalogRevision', 'catalogHash', 'resources', 'eligibleDocumentIds']);

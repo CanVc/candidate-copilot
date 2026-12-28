@@ -60,7 +60,8 @@ export function validateClassifyTurnRequest(value: ClassifyTurnRequest, bounds: 
   const scope = exactObject(value.documentaryScope, ['mode', 'resourceNames']);
   if ((typeof scope.mode !== 'string' || !['global_public', 'selected_resources'].includes(scope.mode)) || value.languagePolicy !== 'follow-current-question-or-explicit-request') throw new Error('Invalid intent request');
   const resourceNames = strings(scope.resourceNames, bounds.catalogEntries, bounds.metadataText);
-  if ((scope.mode === 'global_public') !== (resourceNames.length === 0)) throw new Error('Invalid intent scope');
+  // Names may be left out of a selected scope; a global one never has any.
+  if (scope.mode === 'global_public' && resourceNames.length) throw new Error('Invalid intent scope');
   if (!Array.isArray(value.conversationContext) || !Array.isArray(value.publicCatalog) || value.publicCatalog.length > bounds.catalogEntries) throw new Error('Invalid intent request');
   const conversationContext = Array.from(value.conversationContext, (turn) => {
     exactObject(turn, ['role', 'text']);

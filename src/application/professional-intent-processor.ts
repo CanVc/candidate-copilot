@@ -5,7 +5,7 @@ import { contextFallbackLanguage, selectConversationExchanges } from './conversa
 import type { ConversationProcessor, ConversationProcessingContext } from '../ports/ConversationProcessor.ts';
 import type { ClassificationOptions, LLMProvider } from '../ports/LLMProvider.ts';
 import type { ResourceCatalog } from '../ports/ResourceCatalog.ts';
-import type { AdmittedMessage, SubmittedScope } from '../shared/conversation-admission.ts';
+import { scopeAvailable, type AdmittedMessage, type SubmittedScope } from '../shared/conversation-admission.ts';
 import { CONTEXT_RESTATEMENT, DEFAULT_INTENT_FORBIDDEN, directIntentDraft, intentBounds, intentBytes, intentText, validateClassifyTurnRequest,
   type ClassifyTurnRequest, type IntentBounds, type IntentContinuation } from '../shared/professional-intent.ts';
 import { classifyProfessionalIntent, prepareProfessionalIntent } from './classify-professional-intent.ts';
@@ -59,17 +59,16 @@ export class BoundedSimulationIntentPreparation implements IntentPreparation {
     const request: ClassifyTurnRequest = { question: message.question,
       documentaryScope: { mode: message.submittedScope.mode, resourceNames: [] },
       conversationContext: [], publicCatalog: [], languagePolicy: 'follow-current-question-or-explicit-request' };
-    // Names help interpretation only; the frozen documents alone restrict evidence.
-    // Names beyond the technical bounds are omitted without changing the scope.
-    for (const { name } of message.submittedScope.resources) {
-      const named = { ...request, documentaryScope: { ...request.documentaryScope, resourceNames: [...request.documentaryScope.resourceNames, name] } };
-      try { this.accept(named); } catch { break; }
-      request.documentaryScope = named.documentaryScope;
-    }
     try { this.accept(request); } catch { return { kind: 'missing_context' }; }
     const history = this.selectHistory(request, context);
     if (history === null) return { kind: 'missing_context' };
     request.conversationContext = history;
+    // Names only help interpretation; the frozen documents alone restrict evidence.
+    // One that does not fit is left out, and none displaces the necessary history.
+    for (const { name } of message.submittedScope.resources) {
+      const documentaryScope = { ...request.documentaryScope, resourceNames: [...request.documentaryScope.resourceNames, name] };
+      try { this.accept({ ...request, documentaryScope }); request.documentaryScope = documentaryScope; } catch { /* left out */ }
+    }
     context.check?.();
     let publication;
     try {
@@ -81,7 +80,7 @@ export class BoundedSimulationIntentPreparation implements IntentPreparation {
     } catch { return { kind: 'processing_unavailable' }; }
     context.check?.();
     const scope = message.submittedScope, eligible = new Set(scope.eligibleDocumentIds);
-    if (!publication || !eligible.size || [...eligible].some((id) => !publication.catalog.documents.some((doc) => doc.documentId === id))) return { kind: 'scope_unavailable' };
+    if (!publication || !scopeAvailable(scope, publication.catalog)) return { kind: 'scope_unavailable' };
     const usable = (text: unknown): text is string => {
       try { intentText(text, this.bounds.metadataText); return true; } catch { return false; }
     };

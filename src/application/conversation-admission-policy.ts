@@ -1,4 +1,4 @@
-import { AdmissionRejected, countQuestionCharacters, type AdmissionLimits, type AdmissionState, type SubmittedScope } from '../shared/conversation-admission.ts';
+import { AdmissionRejected, countQuestionCharacters, scopeAvailable, type AdmissionLimits, type AdmissionState, type SubmittedScope } from '../shared/conversation-admission.ts';
 import type { PublicPublication } from '../ports/ResourceCatalog.ts';
 import { resolveRetryOrigin } from './conversation-context.ts';
 
@@ -20,13 +20,7 @@ export function checkNewRetry(state: AdmissionState, requestId: string, retryOfR
 
 export function checkFrozenScope(scope: SubmittedScope | undefined, publication: PublicPublication | null | undefined) {
   if (!publication) throw new AdmissionRejected('scope_unavailable');
-  if (scope?.eligibleDocumentIds.some(id => !publication.catalog.documents.some(d => d.documentId === id))) {
-    throw new AdmissionRejected('scope_unavailable');
-  }
-  if (scope?.resources.some(({ resourceId, documentIds }) => {
-    const current = publication.catalog.resources.find(r => r.resourceId === resourceId);
-    return !current || documentIds.some(id => !current.documentIds.includes(id));
-  })) throw new AdmissionRejected('scope_unavailable');
+  if (scope && !scopeAvailable(scope, publication.catalog)) throw new AdmissionRejected('scope_unavailable');
   if (!publication.catalog.documents.length) throw new AdmissionRejected('scope_unavailable');
   return publication;
 }

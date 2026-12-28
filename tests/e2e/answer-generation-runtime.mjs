@@ -19,8 +19,8 @@ try {
   const at = (ms = 0) => new Date(Date.parse('2026-01-01T00:00:00Z') + ms).toISOString();
   const hash = (text) => createHash('sha256').update(text).digest('hex');
   let active;
-  async function activate({ revision = 'a', renamed = false, withdrawn = false, added = false, multi = false } = {}) {
-    const catalog = normalizeCatalog({ version: 1, catalogRevision: revision.repeat(40), resources: [],
+  async function activate({ revision = 'a', renamed = false, withdrawn = false, added = false, multi = false, projects = {} } = {}) {
+    const catalog = normalizeCatalog({ version: 1, catalogRevision: revision.repeat(40), resources: Object.entries(projects).map(([resourceId, documentIds]) => ({ resourceId, name: `Projet ${resourceId} ${revision}`, description: 'Synthetic', documentIds })),
       documents: ['doc', ...(multi ? ['doc-two'] : []), ...(!withdrawn ? ['uncited'] : []), ...(added ? ['outside'] : [])].map((documentId) => ({ documentId, sourcePath: `content/public/${renamed ? 'renamed-' : ''}${documentId}.md` })) });
     const catalogHash = hash(jcs(catalog));
     const statements = ['DELETE FROM public_chunks_fts', 'DELETE FROM public_chunks', 'DELETE FROM public_resource_documents', 'DELETE FROM public_resources', 'DELETE FROM public_documents', 'DELETE FROM active_publication'].map((sql) => db.prepare(sql));
@@ -37,6 +37,10 @@ try {
         statements.push(db.prepare('INSERT INTO public_chunks VALUES (?, ?, ?, ?)').bind(chunk.chunkId, chunk.documentId, chunk.ordinal, JSON.stringify(chunk)));
         statements.push(db.prepare('INSERT INTO public_chunks_fts (chunk_id, text) VALUES (?, ?)').bind(chunk.chunkId, chunk.text));
       }
+    }
+    for (const r of catalog.resources) {
+      statements.push(db.prepare('INSERT INTO public_resources VALUES (?, ?, ?)').bind(r.resourceId, r.name, r.description));
+      for (const id of r.documentIds) statements.push(db.prepare('INSERT INTO public_resource_documents VALUES (?, ?)').bind(r.resourceId, id));
     }
     statements.push(db.prepare('INSERT INTO active_publication VALUES (1, ?, ?, ?)').bind(catalog.catalogRevision, catalogHash, at()));
     await db.batch(statements); active = { catalogRevision: catalog.catalogRevision, catalogHash };
@@ -189,6 +193,44 @@ try {
     assert.equal(result.body.sourceExcerpts[0].excerpt, excerpt.excerpt);
     assert.deepEqual(counts(await stats()), counts(before).map((n) => n + 1));
     assert.equal(JSON.parse((await stats()).generations.at(-1).data).responseLanguage, language);
+  }
+  // Selected projects: a boundary before ranking, for every question, up to finalization.
+  const map = { one: ['doc'], two: ['doc-two'], both: ['doc', 'doc-two'], silent: ['uncited'] };
+  await activate({ multi: true, projects: map });
+  const choose = (...resourceIds) => { const input = body('Multi-source architecture of the chosen projects?'); return { ...input, selection: { ...input.selection, resourceIds } }; };
+  const cited = (result) => [...new Set(result.body.sourceExcerpts.map((s) => s.documentId))];
+  const focus = await create();
+  for (const [ids, documents] of [[['one'], ['doc']], [['two'], ['doc-two']], [['two', 'both'], ['doc', 'doc-two']], [[], ['doc', 'doc-two']]]) {
+    const input = choose(...ids), result = await send(focus, input); await parity(focus, input, result);
+    assert.equal(result.body.status, 'answered'); assert(cited(result).every((id) => documents.includes(id)));
+    const { classifications, generations } = await stats(), interpretation = JSON.parse(classifications.at(-1).data);
+    // Evidence comes from this question's own scope, whatever the earlier ones were.
+    assert.deepEqual([...new Set(JSON.parse(generations.at(-1).data).sourceChunks.map((s) => s.documentId))].sort(), documents);
+    assert.deepEqual(interpretation.documentaryScope, { mode: ids.length ? 'selected_resources' : 'global_public', resourceNames: ids.toSorted().map((id) => `Projet ${id} a`) });
+    const named = interpretation.publicCatalog.map((e) => e.topic).filter((topic) => topic.startsWith('Projet'));
+    assert.deepEqual(named, (ids.length ? ids : Object.keys(map)).toSorted().map((id) => `Projet ${id} a`));
+  }
+  // A clarification asked about one project, answered under another; then a redirected judgment.
+  await send(focus, choose('one'), 'clarify');
+  for (const branch of ['answer', 'redirect']) {
+    const input = choose('two'), result = await send(focus, input, branch); await parity(focus, input, result);
+    assert.equal(result.body.status, 'answered'); assert.deepEqual(cited(result), ['doc-two']);
+    if (branch === 'redirect') assert.equal(result.body.blocks[0].kind, 'refusal');
+    const { sourceChunks, conversationContext } = JSON.parse((await stats()).generations.at(-1).data);
+    assert.deepEqual([...new Set(sourceChunks.map((s) => s.documentId))], ['doc-two']); assert(conversationContext.length > 0);
+  }
+  // Nothing in the chosen project: said within its scope, no wider search.
+  const silentInput = choose('silent'), beforeSilent = await stats(), silent = await send(focus, silentInput); await parity(focus, silentInput, silent);
+  assert.equal(silent.body.status, 'partial'); assert.deepEqual(silent.body.blocks.map((b) => b.kind), ['limitation']); assert.match(silent.body.blocks[0].text, /this question’s scope/);
+  assert.equal((await stats()).generations.length, beforeSilent.generations.length); assert.equal((await stats()).retrievals, beforeSilent.retrievals + 1);
+  // Publication replaced between processing and finalization. Every document stays public throughout.
+  for (const [name, projects, expected] of [['enlarged', { ...map, one: ['doc', 'doc-two'] }, 'answered'], ['link-lost', { ...map, one: ['doc-two'] }, 'scope_unavailable'], ['project-lost', { two: ['doc-two'] }, 'scope_unavailable']]) {
+    await activate({ multi: true, projects: map }); const c = await create(), input = choose('one'); await prepare(c, input, name);
+    await activate({ revision: 'b', multi: true, renamed: true, projects }); const result = await finalize(name);
+    assert.equal(result.error?.code ?? result.status, expected);
+    assert.deepEqual(result.submittedScope.resources, [{ resourceId: 'one', name: 'Projet one a', documentIds: ['doc'] }]); assert.deepEqual(result.submittedScope.eligibleDocumentIds, ['doc']);
+    if (expected === 'answered') assert(result.sourceExcerpts.every((s) => s.documentId === 'doc' && s.sourceRevision === 'a'.repeat(40))); else assert.deepEqual(result.sourceExcerpts, []);
+    await db.prepare('DELETE FROM active_publication').run(); await parity(c, input, { status: 200, body: result });
   }
   // Real D1 ranked multi-document/chunk selection, count cap and reversed per-block edges.
   await activate({ multi: true });
